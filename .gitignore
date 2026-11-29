@@ -1,0 +1,30 @@
+# Python
+__pycache__/
+*.pyc
+reveal-env/
+.venv/
+venv/
+
+# Sign-in session and network captures: never commit these
+tokens.json
+*.har
+
+# Downloaded photos and the tool's working files
+reveal-photos/
+*.JPG
+*.jpg
+*.jpeg
+manifest.csv
+.reveal-state.json
+.reveal-state.json.tmp
+.reveal.lock
+.reveal-hd-state.json
+reveal-deleted.log
+reveal-delete-preview_*.csv
+camera-pins.csv
+hd_requests*.csv
+profile.txt
+*.part
+
+# OS
+.DS_Store
