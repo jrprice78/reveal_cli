@@ -1518,22 +1518,35 @@ def cmd_location_clear(a):
     for _, name, g in plan:
         print(f"  {name:22} {g[0]:.5f}, {g[1]:.5f}")
     confirm("\nRemove these pins? (Tip: 'location export' first if you may want them back.)", a.yes)
+    # Reveal rejects some ways of saying "no pin" with 400 Invalid Request (which
+    # changes nothing), so try the known forms in turn and confirm by reading back.
+    attempts = [("null gps", {"gps": None}), ("empty gps", {"gps": {}}),
+                ("blank coordinates", {"gps": {"latitude": "", "longitude": ""}})]
     failed = 0
     for cid, name, old in plan:
-        cl.request("POST", f"cameras/{cid}", body={"gps": {"latitude": "", "longitude": ""}})
-        r = cl.get(f"cameras/{cid}")
-        now = _gps_of(r.get("response", r))
-        if now is None:
-            print(f"  {name}: pin removed")
-            continue
-        failed += 1
-        if abs(now[0] - old[0]) > 1e-5 or abs(now[1] - old[1]) > 1e-5:
-            # Reveal stored something other than "no pin": put the old pin back.
-            cl.request("POST", f"cameras/{cid}",
-                       body={"gps": {"latitude": f"{old[0]:.5f}", "longitude": f"{old[1]:.5f}"}})
-            print(f"  {name}: Reveal saved an unexpected location, so the old pin was put back")
+        result, tried = None, []
+        for label, body in attempts:
+            try:
+                cl.request("POST", f"cameras/{cid}", body=body)
+            except requests.HTTPError as e:
+                tried.append(f"{label}: rejected ({e.response.status_code})")
+                continue
+            r = cl.get(f"cameras/{cid}")
+            now = _gps_of(r.get("response", r))
+            if now is None:
+                result = f"pin removed ({label})"
+                break
+            if abs(now[0] - old[0]) > 1e-5 or abs(now[1] - old[1]) > 1e-5:
+                cl.request("POST", f"cameras/{cid}",
+                           body={"gps": {"latitude": f"{old[0]:.5f}", "longitude": f"{old[1]:.5f}"}})
+                tried.append(f"{label}: saved an unexpected location, old pin put back")
+                break
+            tried.append(f"{label}: accepted but the pin stayed")
+        if result:
+            print(f"  {name}: {result}")
         else:
-            print(f"  {name}: Reveal kept the pin; nothing changed")
+            failed += 1
+            print(f"  {name}: pin NOT removed - " + "; ".join(tried))
     if failed:
         sys.exit(2)
 
