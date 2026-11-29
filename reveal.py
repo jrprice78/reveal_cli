@@ -1851,22 +1851,35 @@ def cmd_gallery_download(a):
     g = resolve_gallery(get_galleries(cl), a.name)
     names = {str(c.get("cameraId")): cam_name(c) for c in cl.cameras()}
     out = Path(a.out).expanduser() / "Galleries" / safe(str(g.get("name")))
-    todo = []
-    for page in cl.photos(None, photoGroupId=g["photoGroupId"]):
-        for p in page:
-            t, url = photo_time(p), photo_url(p)
-            if not (t and url):
-                continue
-            stem = str(p.get("filename") or p.get("photoId"))
-            stem = os.path.splitext(stem)[0] if stem.lower().endswith((".jpg", ".jpeg")) else stem
-            ext = os.path.splitext(url.split("?")[0])[1] or ".jpg"
-            dest = out / safe(names.get(str(p.get("cameraId"))) or p.get("cameraName") or "camera") \
-                / safe(f"{t.astimezone():%Y-%m-%d_%H%M%S}_{stem}{ext}")
-            todo.append((url, dest, p, t))
+
+    def listing():
+        items = []
+        # Same query the app uses for a gallery's photos.
+        for page in cl.photos(None, photoGroupId=g["photoGroupId"], includeWeatherData="true",
+                              videoThumbnails="true"):
+            for p in page:
+                t, url = photo_time(p), photo_url(p)
+                if not (t and url):
+                    continue
+                stem = str(p.get("filename") or p.get("photoId"))
+                stem = os.path.splitext(stem)[0] if stem.lower().endswith((".jpg", ".jpeg")) else stem
+                ext = os.path.splitext(url.split("?")[0])[1] or ".jpg"
+                dest = out / safe(names.get(str(p.get("cameraId"))) or p.get("cameraName") or "camera") \
+                    / safe(f"{t.astimezone():%Y-%m-%d_%H%M%S}_{stem}{ext}")
+                items.append((url, dest, p, t))
+        return items
+
+    todo = listing()
     count = g.get("count")
+    for wait in (5, 10, 20):  # Reveal's gallery listing can trail a recent change
+        if not (isinstance(count, int) and len(todo) < count):
+            break
+        print(f"  Reveal lists {len(todo)} of {count} photo(s) so far; checking again in {wait}s...")
+        time.sleep(wait)
+        todo = listing()
     if isinstance(count, int) and len(todo) < count:
-        print(f"Note: Reveal says this gallery has {count} photo(s) but listed {len(todo)}. Its gallery listing "
-              "can lag a little after changes; run this again shortly if photos are missing.")
+        print(f"Note: Reveal says this gallery has {count} photo(s) but still lists only {len(todo)}. "
+              "Run this again later to pick up the rest.")
     if a.dry_run:
         for _, d, _, _ in todo:
             print(d)
