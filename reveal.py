@@ -754,7 +754,8 @@ def select_photos(cl, a, hd_list=False, extra=None):
             if want_ids and str(p.get("photoId")) not in want_ids and str(p.get("filename")) not in want_ids:
                 continue
             out.append((p, t))
-        print(f"\r  scanned {scanned} photos, {len(out)} match", end="", flush=True)
+        print(f"\r  scanned {scanned} photos, {min(len(out), a.limit) if a.limit else len(out)} match",
+              end="", flush=True)
         known = [t for t in times if t]
         if known and known[0] >= known[-1] and all(t < start for t in known):
             break
@@ -1647,29 +1648,53 @@ def pick_photos(cl, a, hd_list=False, extra=None):
     return picked, names, []
 
 
+def photo_record(cl, pid: str) -> dict:
+    """The full record for one photo. Unlike the photo list, it includes tagIds."""
+    r = cl.get(f"photos/{requests.utils.quote(str(pid), safe='')}", {"shouldIncludeMetaPhotos": "true"})
+    rr = r.get("response", r) if isinstance(r, dict) else {}
+    return rr.get("photo", rr) if isinstance(rr, dict) else {}
+
+
 def cmd_tag_set(a):
     cl = Client()
     Client.client = "ios"
-    tag = None if a.clear else resolve_tag(get_tags(cl), a.tag_name)
+    tags = get_tags(cl)
+    names_by_id = {str(t.get("tagId")): t.get("name") for t in tags}
+    tag = None if a.clear else resolve_tag(tags, a.tag_name)
     picked, names, problems = pick_photos(cl, a)
     new = [] if a.clear else [tag["tagId"]]
-    todo = [(p, t) for p, t in picked if list(p.get("tagIds") or []) != new]
+    todo = []
+    for p, t in picked:
+        cur = list(photo_record(cl, p["photoId"]).get("tagIds") or [])  # the list view leaves tags out
+        if cur != new:
+            todo.append((p, t, cur))
     if not todo:
-        print("Nothing to change.")
-        return
+        print("Nothing to change." + (" (These photos have no tag.)" if a.clear else ""))
+        sys.exit(3 if problems else 0)
     what = "remove the tag from" if a.clear else f"tag as '{tag.get('name')}'"
     print(f"{len(todo)} photo(s) to {what}:")
-    for p, t in todo[:10]:
-        print(f"  {names.get(str(p.get('cameraId')), '?'):20} {t.astimezone():%Y-%m-%d %H:%M}  {p.get('filename')}")
+    for p, t, cur in todo[:10]:
+        now = ", ".join(str(names_by_id.get(str(x), x)) for x in cur) or "no tag"
+        print(f"  {names.get(str(p.get('cameraId')), '?'):20} {t.astimezone():%Y-%m-%d %H:%M}  "
+              f"{p.get('filename')}  (now: {now})")
     if len(todo) > 10:
         print(f"  ... and {len(todo) - 10} more")
     confirm("", a.yes)
-    ok = 0
-    for p, _ in todo:
-        cl.request("PUT", f"photos/{requests.utils.quote(str(p['photoId']), safe='')}", body={"tagIds": new})
-        ok += 1
-        print(f"\r  updated {ok}/{len(todo)}", end="", flush=True)
+    ok = bad = 0
+    for p, _, _ in todo:
+        res = cl.request("PUT", f"photos/{requests.utils.quote(str(p['photoId']), safe='')}", body={"tagIds": new})
+        got = (((res or {}).get("response") or {}).get("photo") or {}) if isinstance(res, dict) else {}
+        after = got.get("tagIds") if "tagIds" in got else photo_record(cl, p["photoId"]).get("tagIds")
+        if list(after or []) == new:
+            ok += 1
+        else:
+            bad += 1
+            print(f"\n  {p.get('filename')}: Reveal reports tags {after!r} after the change")
+        print(f"\r  confirmed {ok}/{len(todo)}", end="", flush=True)
     print()
+    if bad:
+        print(f"{bad} photo(s) didn't end up with the expected tag.")
+        sys.exit(2)
     if problems:
         sys.exit(3)
 
@@ -2044,7 +2069,8 @@ def cmd_export(a):
         for p, t in zip(page, times):
             if t and start <= t < end and str(p.get("cameraId")) in names:
                 rows.append(photo_meta(p, names, tag_names))
-        print(f"\r  scanned {scanned} photos, {len(rows)} match", end="", flush=True, file=sys.stderr)
+        shown = min(len(rows), a.limit) if a.limit else len(rows)
+        print(f"\r  scanned {scanned} photos, {shown} match", end="", flush=True, file=sys.stderr)
         known = [t for t in times if t]
         if known and known[0] >= known[-1] and all(t < start for t in known):
             break
@@ -2052,6 +2078,22 @@ def cmd_export(a):
             rows = rows[: a.limit]
             break
     print(file=sys.stderr)
+    if rows and tag_names:
+        # The photo list doesn't include tags, so ask Reveal for each tag's photos instead.
+        want = {r["photo_id"] for r in rows}
+        found: dict[str, list[str]] = {}
+        for tid, tname in tag_names.items():
+            for page in cl.photos(",".join(names) if a.camera else None, tagIds=tid):
+                for p in page:
+                    if str(p.get("photoId")) in want:
+                        found.setdefault(str(p.get("photoId")), []).append(str(tname))
+                times = [photo_time(p) for p in page]
+                known = [t for t in times if t]
+                if known and known[0] >= known[-1] and all(t < start for t in known):
+                    break
+        for r in rows:
+            if not r["tags"] and r["photo_id"] in found:
+                r["tags"] = "|".join(found[r["photo_id"]])
     fmt = a.format or ("json" if a.out and a.out.lower().endswith(".json") else "csv")
     out = Path(a.out or f"reveal-export_{datetime.now():%Y-%m-%d_%H%M%S}.{fmt}").expanduser()
     out.parent.mkdir(parents=True, exist_ok=True)
