@@ -1770,16 +1770,28 @@ def cmd_gallery_delete(a):
     print("Gallery deleted.")
 
 
+def photo_groups_of(cl, pids: list[str]) -> dict[str, set]:
+    """photoId -> set of gallery ids, read from each photo's own record (the
+    gallery's photo listing can lag behind right after a change)."""
+    def one(pid):
+        try:
+            return pid, set(map(str, photo_record(cl, pid).get("photoGroupIds") or []))
+        except requests.HTTPError:
+            return pid, None
+    with cf.ThreadPoolExecutor(max_workers=8) as ex:
+        return dict(ex.map(one, pids))
+
+
 def _gallery_change(a, adding: bool):
     cl = Client()
     Client.client = "ios"
     g = resolve_gallery(get_galleries(cl), a.name)
-    gid = g["photoGroupId"]
+    gid = str(g["photoGroupId"])
     picked, names, problems = pick_photos(cl, a)
-    members = gallery_member_ids(cl, gid)
-    ids = [str(p["photoId"]) for p, _ in picked if (str(p["photoId"]) not in members) == adding]
-    ids = list(dict.fromkeys(ids))
-    skipped = len(picked) - len(ids)
+    pids = list(dict.fromkeys(str(p["photoId"]) for p, _ in picked))
+    groups = photo_groups_of(cl, pids)
+    ids = [pid for pid in pids if groups.get(pid) is None or ((gid in groups[pid]) != adding)]
+    skipped = len(pids) - len(ids)
     if skipped:
         print(f"{skipped} photo(s) {'already in' if adding else 'not in'} the gallery; skipping.")
     if not ids:
@@ -1787,16 +1799,27 @@ def _gallery_change(a, adding: bool):
         sys.exit(3 if problems else 0)
     confirm(f"{'Add' if adding else 'Remove'} {len(ids)} photo(s) {'to' if adding else 'from'} "
             f"'{g.get('name')}'?", a.yes)
-    done = 0
     for i in range(0, len(ids), HD_BATCH):
         batch = ids[i:i + HD_BATCH]
         if adding:
-            cl.request("POST", f"photoGroups/{gid}/batchAdd", body={"photoIds": batch})
+            res = cl.request("POST", f"photoGroups/{gid}/batchAdd", body={"photoIds": batch})
         else:
-            cl.request("DELETE", f"photoGroups/{gid}/batchDelete", body={"photoIds": batch})
-        done += len(batch)
-        print(f"\r  {done}/{len(ids)}", end="", flush=True)
-    print(f"\nDone. {'Added' if adding else 'Removed'} {done} photo(s).")
+            res = cl.request("DELETE", f"photoGroups/{gid}/batchDelete", body={"photoIds": batch})
+        r = res.get("response") if isinstance(res, dict) and isinstance(res.get("response"), dict) else (res or {})
+        if isinstance(r, dict) and (r.get("allPhotosProcessed") is False or r.get("success") is False):
+            print(f"\n  Reveal's reply: {json.dumps(r)[:300]}")
+        print(f"\r  sent {min(i + HD_BATCH, len(ids))}/{len(ids)}", end="", flush=True)
+    print()
+    # Confirm from the photos' own records.
+    after = photo_groups_of(cl, ids)
+    ok = [pid for pid in ids if after.get(pid) is not None and (gid in after[pid]) == adding]
+    print(f"Done. Confirmed {len(ok)} of {len(ids)} photo(s) {'added to' if adding else 'removed from'} "
+          f"'{g.get('name')}'.")
+    if len(ok) < len(ids):
+        for pid in ids:
+            if pid not in ok:
+                print(f"  not confirmed: {pid}  (gallery ids on the photo: {sorted(after.get(pid) or [])})")
+        sys.exit(2)
     if problems:
         sys.exit(3)
 
@@ -1827,6 +1850,10 @@ def cmd_gallery_download(a):
             dest = out / safe(names.get(str(p.get("cameraId"))) or p.get("cameraName") or "camera") \
                 / safe(f"{t.astimezone():%Y-%m-%d_%H%M%S}_{stem}{ext}")
             todo.append((url, dest, p, t))
+    count = g.get("count")
+    if isinstance(count, int) and len(todo) < count:
+        print(f"Note: Reveal says this gallery has {count} photo(s) but listed {len(todo)}. Its gallery listing "
+              "can lag a little after changes; run this again shortly if photos are missing.")
     if a.dry_run:
         for _, d, _, _ in todo:
             print(d)
