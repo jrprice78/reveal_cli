@@ -617,7 +617,21 @@ reveal location import camera-pins.csv
 | `--force` | As for `location set`. |
 | `-y`, `--yes` | Skip the confirmation question. |
 
-Removing a pin isn't supported yet.
+### `location clear`
+
+Removes map pins. It saves the camera's location with blank coordinates (how the app removes a pin), then reads the camera back to confirm. If Reveal keeps the pin, nothing changes; if it stores anything unexpected, the old pin is put back.
+
+```bash
+reveal location export --out pins-backup.csv      # optional: keep a copy you can import later
+reveal location clear --camera "North Ridge"
+reveal location clear --all
+```
+
+| Option | What it does |
+|---|---|
+| `--camera ID or NAME` | Camera to clear (repeatable). |
+| `--all` | Every camera with a pin. `--camera` or `--all` is required. |
+| `-y`, `--yes` | Skip the confirmation question. |
 
 ---
 
