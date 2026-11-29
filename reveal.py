@@ -159,8 +159,10 @@ class Client:
         resp = data.get("response", data)
         return resp.get("cameras", resp if isinstance(resp, list) else [])
 
-    def photos(self, camera_ids: str | None = None, hd_only: bool = False):
-        """Yield pages (lists of photo dicts) from photos/v2, following nextToken."""
+    def photos(self, camera_ids: str | None = None, hd_only: bool = False, **extra):
+        """Yield pages (lists of photo dicts) from photos/v2, following nextToken.
+        extra: more query parameters, e.g. tagIds, excludePhotosWithTags,
+        includeWeatherData, photoGroupId."""
         key, seen_keys, seen_first = None, set(), set()
         while True:
             data = self.get("photos/v2", {
@@ -168,6 +170,7 @@ class Client:
                 "cameraIds": camera_ids,
                 "hdPhotos": "true" if hd_only else None,
                 "paginationKey": key,
+                **extra,
             })
             resp = data.get("response", data)
             page = resp.get("photos", [])
@@ -252,7 +255,7 @@ def parse_ts(v) -> datetime | None:
         return None
 
 
-TIME_KEYS = ("photoDateUtc", "photoTimestamp", "photoDateTime", "dateTaken", "takenAt", "captureTime", "capturedTimestamp",
+TIME_KEYS = ("photoDateUtc", "photoTimestamp", "videoTimestamp", "photoDateTime", "dateTaken", "takenAt", "captureTime", "capturedTimestamp",
              "timestamp", "date", "createdTimestamp", "createdAt", "createdDate", "uploadedAt")
 
 
@@ -732,15 +735,17 @@ HD_BATCH = 25
 HD_STATE = ".reveal-hd-state.json"
 
 
-def select_photos(cl, a, hd_list=False):
-    """Photos matching --from/--to/--camera/--photo-id/--limit, newest first."""
+def select_photos(cl, a, hd_list=False, extra=None):
+    """Photos matching --from/--to/--camera/--photo-id/--tag/--limit, newest first."""
     start = local_day(a.date_from) if a.date_from else datetime(1970, 1, 1, tzinfo=timezone.utc)
     end = local_day(a.date_to, end=True) if a.date_to else datetime.now().astimezone() + timedelta(days=1)
     cams = resolve_cameras(cl, a.camera)
     names = {str(c.get("cameraId")): cam_name(c) for c in cams}
-    want_ids = set(a.photo_id or [])
+    want_ids = set(getattr(a, "photo_id", None) or [])
+    params = dict(tag_params(cl, a))
+    params.update(extra or {})
     out, scanned = [], 0
-    for page in cl.photos(",".join(names) if a.camera else None, hd_only=hd_list):
+    for page in cl.photos(",".join(names) if a.camera else None, hd_only=hd_list, **params):
         scanned += len(page)
         times = [photo_time(p) for p in page]
         for p, t in zip(page, times):
@@ -749,7 +754,8 @@ def select_photos(cl, a, hd_list=False):
             if want_ids and str(p.get("photoId")) not in want_ids and str(p.get("filename")) not in want_ids:
                 continue
             out.append((p, t))
-        print(f"\r  scanned {scanned} photos, {len(out)} match", end="", flush=True)
+        print(f"\r  scanned {scanned} photos, {min(len(out), a.limit) if a.limit else len(out)} match",
+              end="", flush=True)
         known = [t for t in times if t]
         if known and known[0] >= known[-1] and all(t < start for t in known):
             break
@@ -1045,6 +1051,10 @@ def cmd_hd_download(a):
     tmp_state = base / (HD_STATE + ".tmp")
     tmp_state.write_text(json.dumps({"downloaded": sorted(got)}))
     tmp_state.replace(st_file)
+    if getattr(a, "exif", False):
+        done = [(d, p, t) for _, d, p, t in todo if d.exists() and str(p.get("photoId")) in got]
+        if done:
+            print(f"Wrote EXIF to {stamp_exif(cl, done, names)} HD photo(s).")
     if ok:
         print(f"Saved {ok} HD photo(s) to {out.resolve()}")
     if fail:
@@ -1355,7 +1365,10 @@ def cmd_download(a):
 
     todo: list[tuple[str, Path, dict, datetime]] = []
     scanned = 0
-    for page in cl.photos(cam_filter, hd_only=a.hd_only):
+    params = dict(tag_params(cl, a))
+    if a.with_weather:
+        params["includeWeatherData"] = "true"
+    for page in cl.photos(cam_filter, hd_only=a.hd_only, **params):
         scanned += len(page)
         times = [photo_time(p) for p in page]
         if scanned == len(page) and page and (not any(times) or not any(photo_url(p) for p in page)):
@@ -1441,16 +1454,21 @@ def cmd_download(a):
     print()
 
     manifest = out / "manifest.csv"
-    new = not manifest.exists()
-    with open(manifest, "a", newline="") as f:
-        w = csv.writer(f)
-        if new:
-            w.writerow(["file", "camera_id", "camera_name", "taken_local", "photo_id", "metadata"])
-        for _, dest, p, t in fresh:
-            if dest.exists():
-                cid = str(p.get("cameraId", ""))
-                w.writerow([dest.relative_to(out), cid, names.get(cid, ""), t.astimezone().isoformat(),
-                            p.get("photoId", ""), json.dumps(p.get("metadata", ""))])
+    rows = []
+    for _, dest, p, t in fresh:
+        if dest.exists():
+            cid = str(p.get("cameraId", ""))
+            row = {"file": str(dest.relative_to(out)), "camera_id": cid, "camera_name": names.get(cid, ""),
+                   "taken_local": t.astimezone().isoformat(), "photo_id": p.get("photoId", ""),
+                   "metadata": json.dumps(p.get("metadata", ""))}
+            if a.with_weather:
+                row.update(photo_meta(p, names, tag_names=None, weather_only=True))
+            rows.append(row)
+    cols = MANIFEST_COLS + (WEATHER_COLS if a.with_weather else [])
+    append_csv(manifest, cols, rows)
+    if a.exif and fresh:
+        n = stamp_exif(cl, [(dest, p, t) for _, dest, p, t in fresh if dest.exists()], names)
+        print(f"Wrote EXIF to {n} photo(s).")
     print(f"Done. Files in {out.resolve()}  (manifest: {manifest.name})")
 
     if a.new and not a.limit:
@@ -1475,12 +1493,829 @@ def cmd_download(a):
         sys.exit(2)
 
 
+# ============================================================== shared helpers
+MANIFEST_COLS = ["file", "camera_id", "camera_name", "taken_local", "photo_id", "metadata"]
+WEATHER_COLS = ["temperature", "temp_12h_min", "temp_12h_max", "weather", "wind_direction", "wind_degrees",
+                "wind_speed", "wind_gust", "pressure", "pressure_tendency", "moon_phase", "sun_phase",
+                "weather_observed"]
+EXPORT_COLS = ["photo_id", "filename", "camera_id", "camera_name", "taken_local", "uploaded_local", "photo_type",
+               "hd_in_cloud", "video_id", "tags", "battery", "signal"] + WEATHER_COLS
+
+
+def append_csv(path: Path, cols: list[str], rows: list[dict]) -> None:
+    """Append rows to a CSV, keeping an existing file's columns if it already has some."""
+    if not rows:
+        return
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if path.exists() and path.stat().st_size:
+        with open(path, newline="", encoding="utf-8") as f:
+            cols = next(csv.reader(f), cols) or cols
+        mode, header = "a", False
+    else:
+        mode, header = "w", True
+    with open(path, mode, newline="", encoding="utf-8") as f:
+        w = csv.DictWriter(f, fieldnames=cols, extrasaction="ignore")
+        if header:
+            w.writeheader()
+        w.writerows(rows)
+
+
+def photo_meta(p: dict, names: dict, tag_names: dict | None = None, weather_only: bool = False) -> dict:
+    """Flatten a photo record (including its weather) into export columns.
+    Values are as Reveal reports them; units are whatever the account uses."""
+    wr = p.get("weatherRecord") or p.get("weatherData") or {}
+    wd = wr.get("windDirection") or {}
+    tr = wr.get("temperatureRange12Hours") or {}
+    w = {"temperature": wr.get("temperature", ""), "temp_12h_min": tr.get("min", ""), "temp_12h_max": tr.get("max", ""),
+         "weather": wr.get("weatherLabel", ""), "wind_direction": wd.get("cardinalLabel", ""),
+         "wind_degrees": wd.get("degrees", ""), "wind_speed": wd.get("speed", ""), "wind_gust": wr.get("windGust", ""),
+         "pressure": wr.get("barometricPressure", ""), "pressure_tendency": wr.get("pressureTendency", ""),
+         "moon_phase": wr.get("moonPhase", ""), "sun_phase": wr.get("sunPhase", ""),
+         "weather_observed": wr.get("observationTime", "")}
+    if weather_only:
+        return w
+    t, up = photo_time(p), uploaded_ms(p)
+    cid = str(p.get("cameraId", ""))
+    md = p.get("metadata") or {}
+    tags = [str((tag_names or {}).get(str(x), x)) for x in (p.get("tagIds") or [])]
+    return {"photo_id": p.get("photoId", ""), "filename": p.get("filename", ""), "camera_id": cid,
+            "camera_name": names.get(cid) or p.get("cameraName", ""),
+            "taken_local": t.astimezone().isoformat() if t else "",
+            "uploaded_local": datetime.fromtimestamp(up / 1000).astimezone().isoformat() if up else "",
+            "photo_type": p.get("photoType", ""), "hd_in_cloud": "yes" if p.get("hdPhoto") else "no",
+            "video_id": p.get("videoId", ""), "tags": "|".join(tags),
+            "battery": md.get("batteryLevel", ""), "signal": md.get("signal", ""), **w}
+
+
+# ------------------------------------------------------------------ tags ----
+def get_tags(cl) -> list[dict]:
+    res = cl.get("photo-tags")
+    r = res.get("response", res) if isinstance(res, dict) else {}
+    tags = r.get("photoTags") if isinstance(r, dict) else r
+    return [t for t in (tags or []) if isinstance(t, dict)]
+
+
+def resolve_tag(tags: list[dict], name: str) -> dict:
+    w = name.strip().lower()
+    exact = [t for t in tags if str(t.get("name", "")).lower() == w or str(t.get("tagId")) == name]
+    part = exact or [t for t in tags if w in str(t.get("name", "")).lower()]
+    if len(part) == 1:
+        return part[0]
+    names = ", ".join(sorted(str(t.get("name")) for t in tags))
+    sys.exit(f"Tag '{name}' " + ("matches several tags" if part else "not found") + f". Tags: {names}")
+
+
+def tag_params(cl, a) -> dict:
+    """photos/v2 filters for --tag / --untagged."""
+    want = getattr(a, "tag", None) or []
+    if getattr(a, "untagged", False):
+        if want:
+            sys.exit("Use --tag or --untagged, not both.")
+        return {"excludePhotosWithTags": "true"}
+    if not want:
+        return {}
+    tags = get_tags(cl)
+    return {"tagIds": ",".join(str(resolve_tag(tags, n)["tagId"]) for n in want)}
+
+
+def cmd_tags(a):
+    cl = Client()
+    Client.client = "ios"
+    tags = sorted(get_tags(cl), key=lambda t: (t.get("sortOrder", 0), str(t.get("name"))))
+    if a.json:
+        print(json.dumps(tags, indent=2))
+        return
+    for t in tags:
+        print(f"  {str(t.get('name')):24} {t.get('tagId')}")
+    print(f"\n{len(tags)} tag(s). Filter with --tag NAME (or --untagged) on download, export and gallery add.")
+
+
+def pick_photos(cl, a, hd_list=False, extra=None):
+    """Photos chosen by --photo-id/--ids-file (exact) or by --from/--to/--camera/--tag/--limit."""
+    if getattr(a, "photo_id", None) or getattr(a, "ids_file", None):
+        picked, names, problems = lookup_ids(cl, a)
+        for pr in problems:
+            print("  skipped: " + pr)
+        return picked, names, problems
+    if not (a.date_from or a.date_to or a.limit or getattr(a, "tag", None) or getattr(a, "untagged", False)):
+        sys.exit("Say which photos: --photo-id, --ids-file, --from/--to, --tag/--untagged, or --limit N.")
+    picked, names = select_photos(cl, a, hd_list=hd_list, extra=extra)
+    return picked, names, []
+
+
+def photo_record(cl, pid: str) -> dict:
+    """The full record for one photo. Unlike the photo list, it includes tagIds."""
+    r = cl.get(f"photos/{requests.utils.quote(str(pid), safe='')}", {"shouldIncludeMetaPhotos": "true"})
+    rr = r.get("response", r) if isinstance(r, dict) else {}
+    return rr.get("photo", rr) if isinstance(rr, dict) else {}
+
+
+def cmd_tag_set(a):
+    cl = Client()
+    Client.client = "ios"
+    tags = get_tags(cl)
+    names_by_id = {str(t.get("tagId")): t.get("name") for t in tags}
+    tag = None if a.clear else resolve_tag(tags, a.tag_name)
+    picked, names, problems = pick_photos(cl, a)
+    new = [] if a.clear else [tag["tagId"]]
+    todo = []
+    for p, t in picked:
+        cur = list(photo_record(cl, p["photoId"]).get("tagIds") or [])  # the list view leaves tags out
+        if cur != new:
+            todo.append((p, t, cur))
+    if not todo:
+        print("Nothing to change." + (" (These photos have no tag.)" if a.clear else ""))
+        sys.exit(3 if problems else 0)
+    what = "remove the tag from" if a.clear else f"tag as '{tag.get('name')}'"
+    print(f"{len(todo)} photo(s) to {what}:")
+    for p, t, cur in todo[:10]:
+        now = ", ".join(str(names_by_id.get(str(x), x)) for x in cur) or "no tag"
+        print(f"  {names.get(str(p.get('cameraId')), '?'):20} {t.astimezone():%Y-%m-%d %H:%M}  "
+              f"{p.get('filename')}  (now: {now})")
+    if len(todo) > 10:
+        print(f"  ... and {len(todo) - 10} more")
+    confirm("", a.yes)
+    ok = bad = 0
+    for p, _, _ in todo:
+        res = cl.request("PUT", f"photos/{requests.utils.quote(str(p['photoId']), safe='')}", body={"tagIds": new})
+        got = (((res or {}).get("response") or {}).get("photo") or {}) if isinstance(res, dict) else {}
+        after = got.get("tagIds") if "tagIds" in got else photo_record(cl, p["photoId"]).get("tagIds")
+        if list(after or []) == new:
+            ok += 1
+        else:
+            bad += 1
+            print(f"\n  {p.get('filename')}: Reveal reports tags {after!r} after the change")
+        print(f"\r  confirmed {ok}/{len(todo)}", end="", flush=True)
+    print()
+    if bad:
+        print(f"{bad} photo(s) didn't end up with the expected tag.")
+        sys.exit(2)
+    if problems:
+        sys.exit(3)
+
+
+# --------------------------------------------------------------- galleries ----
+def get_galleries(cl) -> list[dict]:
+    res = cl.get("photoGroups", {"galleryType": "standard"})
+    r = res.get("response", res) if isinstance(res, dict) else {}
+    return [g for g in (r.get("photoGroups") or []) if isinstance(g, dict)]
+
+
+def resolve_gallery(galleries: list[dict], name: str) -> dict:
+    w = name.strip().lower()
+    exact = [g for g in galleries if str(g.get("name", "")).lower() == w or str(g.get("photoGroupId")) == name]
+    part = exact or [g for g in galleries if w in str(g.get("name", "")).lower()]
+    if len(part) == 1:
+        return part[0]
+    names = ", ".join(sorted(str(g.get("name")) for g in galleries)) or "(none)"
+    sys.exit(f"Gallery '{name}' " + ("matches several galleries" if part else "not found") + f". Galleries: {names}")
+
+
+def gallery_member_ids(cl, gid) -> set[str]:
+    ids = set()
+    for page in cl.photos(None, photoGroupId=gid):
+        ids.update(str(p.get("photoId")) for p in page)
+    return ids
+
+
+def cmd_gallery_list(a):
+    cl = Client()
+    Client.client = "ios"
+    gs = get_galleries(cl)
+    if a.json:
+        print(json.dumps(gs, indent=2))
+        return
+    for g in sorted(gs, key=lambda g: str(g.get("name")).lower()):
+        print(f"  {str(g.get('name')):28} {str(g.get('count', '?')):>6} photo(s)   {g.get('photoGroupId')}")
+    print(f"\n{len(gs)} galler{'y' if len(gs) == 1 else 'ies'}.")
+
+
+def cmd_gallery_create(a):
+    cl = Client()
+    Client.client = "ios"
+    name = a.name.strip()
+    if not name:
+        sys.exit("Give the gallery a name.")
+    if any(str(g.get("name", "")).strip().lower() == name.lower() for g in get_galleries(cl)):
+        sys.exit(f"A gallery called '{name}' already exists.")
+    res = cl.request("PUT", "photoGroups", body={"name": name})
+    gid = (res or {}).get("photoGroupId") or ((res or {}).get("response") or {}).get("photoGroupId")
+    print(f"Created gallery '{name}'" + (f" ({gid})" if gid else "") + ".")
+
+
+def cmd_gallery_rename(a):
+    cl = Client()
+    Client.client = "ios"
+    gs = get_galleries(cl)
+    g = resolve_gallery(gs, a.name)
+    if any(str(x.get("name", "")).strip().lower() == a.new_name.strip().lower() for x in gs if x is not g):
+        sys.exit(f"A gallery called '{a.new_name}' already exists.")
+    confirm(f"Rename gallery '{g.get('name')}' -> '{a.new_name}'", a.yes)
+    cl.request("POST", f"photoGroups/{g['photoGroupId']}", body={"name": a.new_name.strip()})
+    print("Renamed.")
+
+
+def cmd_gallery_delete(a):
+    cl = Client()
+    Client.client = "ios"
+    g = resolve_gallery(get_galleries(cl), a.name)
+    confirm(f"Delete gallery '{g.get('name')}' ({g.get('count', '?')} photos)? "
+            "The photos themselves are NOT deleted, only the gallery.", a.yes)
+    cl.request("DELETE", f"photoGroups/{g['photoGroupId']}")
+    print("Gallery deleted.")
+
+
+def photo_groups_of(cl, pids: list[str]) -> dict[str, set]:
+    """photoId -> set of gallery ids, read from each photo's own record (the
+    gallery's photo listing can lag behind right after a change)."""
+    def one(pid):
+        try:
+            return pid, set(map(str, photo_record(cl, pid).get("photoGroupIds") or []))
+        except requests.HTTPError:
+            return pid, None
+    with cf.ThreadPoolExecutor(max_workers=8) as ex:
+        return dict(ex.map(one, pids))
+
+
+def _gallery_change(a, adding: bool):
+    cl = Client()
+    Client.client = "ios"
+    g = resolve_gallery(get_galleries(cl), a.name)
+    gid = str(g["photoGroupId"])
+    picked, names, problems = pick_photos(cl, a)
+    pids = list(dict.fromkeys(str(p["photoId"]) for p, _ in picked))
+    groups = photo_groups_of(cl, pids)
+    ids = [pid for pid in pids if groups.get(pid) is None or ((gid in groups[pid]) != adding)]
+    skipped = len(pids) - len(ids)
+    if skipped:
+        print(f"{skipped} photo(s) {'already in' if adding else 'not in'} the gallery; skipping.")
+    if not ids:
+        print("Nothing to change.")
+        sys.exit(3 if problems else 0)
+    confirm(f"{'Add' if adding else 'Remove'} {len(ids)} photo(s) {'to' if adding else 'from'} "
+            f"'{g.get('name')}'?", a.yes)
+    for i in range(0, len(ids), HD_BATCH):
+        batch = ids[i:i + HD_BATCH]
+        if adding:
+            res = cl.request("POST", f"photoGroups/{gid}/batchAdd", body={"photoIds": batch})
+        else:
+            res = cl.request("DELETE", f"photoGroups/{gid}/batchDelete", body={"photoIds": batch})
+        r = res.get("response") if isinstance(res, dict) and isinstance(res.get("response"), dict) else (res or {})
+        if isinstance(r, dict) and (r.get("allPhotosProcessed") is False or r.get("success") is False):
+            print(f"\n  Reveal's reply: {json.dumps(r)[:300]}")
+        print(f"\r  sent {min(i + HD_BATCH, len(ids))}/{len(ids)}", end="", flush=True)
+    print()
+    # Confirm from the photos' own records.
+    after = photo_groups_of(cl, ids)
+    ok = [pid for pid in ids if after.get(pid) is not None and (gid in after[pid]) == adding]
+    print(f"Done. Confirmed {len(ok)} of {len(ids)} photo(s) {'added to' if adding else 'removed from'} "
+          f"'{g.get('name')}'.")
+    if len(ok) < len(ids):
+        for pid in ids:
+            if pid not in ok:
+                print(f"  not confirmed: {pid}  (gallery ids on the photo: {sorted(after.get(pid) or [])})")
+        sys.exit(2)
+    if problems:
+        sys.exit(3)
+
+
+def cmd_gallery_add(a):
+    _gallery_change(a, True)
+
+
+def cmd_gallery_remove(a):
+    _gallery_change(a, False)
+
+
+def cmd_gallery_download(a):
+    cl = Client()
+    Client.client = "ios"
+    g = resolve_gallery(get_galleries(cl), a.name)
+    names = {str(c.get("cameraId")): cam_name(c) for c in cl.cameras()}
+    out = Path(a.out).expanduser() / "Galleries" / safe(str(g.get("name")))
+
+    def listing():
+        items = []
+        # Same query the app uses for a gallery's photos.
+        for page in cl.photos(None, photoGroupId=g["photoGroupId"], includeWeatherData="true",
+                              videoThumbnails="true"):
+            for p in page:
+                t, url = photo_time(p), photo_url(p)
+                if not (t and url):
+                    continue
+                stem = str(p.get("filename") or p.get("photoId"))
+                stem = os.path.splitext(stem)[0] if stem.lower().endswith((".jpg", ".jpeg")) else stem
+                ext = os.path.splitext(url.split("?")[0])[1] or ".jpg"
+                dest = out / safe(names.get(str(p.get("cameraId"))) or p.get("cameraName") or "camera") \
+                    / safe(f"{t.astimezone():%Y-%m-%d_%H%M%S}_{stem}{ext}")
+                items.append((url, dest, p, t))
+        return items
+
+    todo = listing()
+    count = g.get("count")
+    for wait in (5, 10, 20):  # Reveal's gallery listing can trail a recent change
+        if not (isinstance(count, int) and len(todo) < count):
+            break
+        print(f"  Reveal lists {len(todo)} of {count} photo(s) so far; checking again in {wait}s...")
+        time.sleep(wait)
+        todo = listing()
+    if isinstance(count, int) and len(todo) < count:
+        print(f"Note: Reveal says this gallery has {count} photo(s) but still lists only {len(todo)}. "
+              "Run this again later to pick up the rest.")
+    if a.dry_run:
+        for _, d, _, _ in todo:
+            print(d)
+        print(f"{len(todo)} photo(s) would be downloaded.")
+        return
+    new, fail = fetch_files(todo)
+    rows = [{"file": str(d.relative_to(out)), "camera_id": str(p.get("cameraId", "")),
+             "camera_name": names.get(str(p.get("cameraId")), ""), "taken_local": t.astimezone().isoformat(),
+             "photo_id": p.get("photoId", ""), "metadata": json.dumps(p.get("metadata", ""))}
+            for _, d, p, t in new]
+    append_csv(out / "manifest.csv", MANIFEST_COLS, rows)
+    if a.exif and new:
+        stamp_exif(cl, [(d, p, t) for _, d, p, t in new], names)
+    print(f"Gallery '{g.get('name')}': {len(new)} new, {len(todo) - len(new) - fail} already saved, "
+          f"{fail} failed. Folder: {out.resolve()}")
+    if fail:
+        sys.exit(2)
+
+
+def fetch_files(todo, workers: int = 4):
+    """Download (url, dest, p, t) items, skipping files already on disk. Returns (new_items, failed_count)."""
+    def one(item):
+        url, dest, _, _ = item
+        if dest.exists() and dest.stat().st_size > 0:
+            return "skip"
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        tmp = dest.with_suffix(dest.suffix + ".part")
+        for attempt in range(3):
+            try:
+                with requests.get(url, stream=True, timeout=300) as r:
+                    r.raise_for_status()
+                    with open(tmp, "wb") as f:
+                        for chunk in r.iter_content(1 << 16):
+                            f.write(chunk)
+                tmp.replace(dest)
+                return "ok"
+            except requests.RequestException:
+                time.sleep(2 ** attempt)
+        return "fail"
+    new, fail = [], 0
+    with cf.ThreadPoolExecutor(max_workers=workers) as ex:
+        for i, (item, res) in enumerate(zip(todo, ex.map(one, todo)), 1):
+            if res == "ok":
+                new.append(item)
+            fail += res == "fail"
+            print(f"\r  {i}/{len(todo)}", end="", flush=True)
+    if todo:
+        print()
+    return new, fail
+
+
+# ------------------------------------------------------------------ videos ----
+VIDEO_STATE = ".reveal-video-state.json"
+
+
+def video_pages(cl, camera_ids=None, size=100):
+    page = 0
+    while page < 10000:
+        res = cl.get("videos", {"size": size, "page": page, "cameraIds": camera_ids})
+        r = res.get("response", res) if isinstance(res, dict) else {}
+        vids = [v for v in (r.get("videos") or []) if isinstance(v, dict)]
+        yield vids
+        if len(vids) < size:
+            return
+        page += 1
+
+
+def select_videos(cl, a):
+    start = local_day(a.date_from) if a.date_from else datetime(1970, 1, 1, tzinfo=timezone.utc)
+    end = local_day(a.date_to, end=True) if a.date_to else datetime.now().astimezone() + timedelta(days=1)
+    cams = resolve_cameras(cl, a.camera)
+    names = {str(c.get("cameraId")): cam_name(c) for c in cams}
+    out = []
+    for vids in video_pages(cl, ",".join(names) if a.camera else None):
+        times = [photo_time(v) for v in vids]
+        for v, t in zip(vids, times):
+            if t and start <= t < end and str(v.get("cameraId")) in names:
+                out.append((v, t))
+        known = [t for t in times if t]
+        if known and known[0] >= known[-1] and all(t < start for t in known):
+            break
+        if a.limit and len(out) >= a.limit:
+            return out[: a.limit], names
+    return out, names
+
+
+def cmd_video_list(a):
+    cl = Client()
+    Client.client = "ios"
+    vids, names = select_videos(cl, a)
+    for v, t in vids:
+        print(f"  {t.astimezone():%Y-%m-%d %H:%M}  {names.get(str(v.get('cameraId')), '?'):20} "
+              f"{str(v.get('filename') or ''):10} {v.get('videoId')}" + ("" if v.get("videoUrl") else "  (not ready)"))
+    print(f"\n{len(vids)} video(s).")
+
+
+def cmd_video_download(a):
+    cl = Client()
+    Client.client = "ios"
+    base = Path(a.out).expanduser()
+    st_file = base / VIDEO_STATE
+    got = set(json.loads(st_file.read_text()).get("downloaded", [])) if st_file.exists() else set()
+    vids, names = select_videos(cl, a)
+    out = base / "Videos"
+    todo = []
+    for v, t in vids:
+        vid, url = str(v.get("videoId")), v.get("videoUrl")
+        if not url or (vid in got and not a.again):
+            continue
+        stem = str(v.get("filename") or vid)
+        stem = os.path.splitext(stem)[0]
+        ext = os.path.splitext(url.split("?")[0])[1] or ".mp4"
+        dest = out / safe(names.get(str(v.get("cameraId"))) or v.get("cameraName") or "camera") \
+            / safe(f"{t.astimezone():%Y-%m-%d_%H%M%S}_{stem}{ext}")
+        todo.append((url, dest, v, t))
+    if not todo:
+        print("No new videos.")
+        return
+    if a.dry_run:
+        for _, d, _, _ in todo:
+            print(d)
+        print(f"{len(todo)} video(s) would be downloaded.")
+        return
+    new, fail = fetch_files(todo, workers=2)
+    for _, d, v, _ in todo:
+        if d.exists():
+            got.add(str(v.get("videoId")))
+    rows = [{"file": str(d.relative_to(out)), "camera_id": str(v.get("cameraId", "")),
+             "camera_name": names.get(str(v.get("cameraId")), ""), "taken_local": t.astimezone().isoformat(),
+             "video_id": v.get("videoId", ""), "thumbnail_photo_id": v.get("thumbnailId") or v.get("photoId", "")}
+            for _, d, v, t in new]
+    append_csv(out / "manifest.csv", ["file", "camera_id", "camera_name", "taken_local", "video_id",
+                                      "thumbnail_photo_id"], rows)
+    base.mkdir(parents=True, exist_ok=True)
+    tmp = base / (VIDEO_STATE + ".tmp")
+    tmp.write_text(json.dumps({"downloaded": sorted(got)}))
+    tmp.replace(st_file)
+    print(f"Saved {len(new)} video(s) to {out.resolve()}" + (f"; {fail} failed" if fail else ""))
+    if fail:
+        sys.exit(2)
+
+
+def cmd_video_request(a):
+    cl = Client()
+    Client.client = "ios"
+    picked, names, problems = pick_photos(cl, a)
+    ids = list(dict.fromkeys(str(p["photoId"]) for p, _ in picked))
+    if not ids:
+        print("Nothing to request.")
+        sys.exit(3 if problems else 0)
+    confirm(f"Request video clips for {len(ids)} photo(s)? Cameras upload them at their next check-in; "
+            "this may count against your plan.", a.yes)
+    accepted = refused = 0
+    for i in range(0, len(ids), HD_BATCH):
+        batch = ids[i:i + HD_BATCH]
+        res = cl.request("POST", "photos/batchVideoRequest", body={"photoIds": batch})
+        r = res.get("response") if isinstance(res, dict) and isinstance(res.get("response"), dict) else (res or {})
+        ref = r.get("videosRefused") or 0
+        ref = len(ref) if isinstance(ref, list) else int(ref or 0)
+        refused += ref
+        accepted += len(batch) - ref
+    print(f"Done. {accepted} video request(s) accepted" + (f", {refused} refused." if refused else ".")
+          + "\nRun 'video download' after the cameras' next check-in to get them.")
+    if problems:
+        sys.exit(3)
+
+
+# ------------------------------------------------------------------ status ----
+def cmd_status(a):
+    cl = Client()
+    Client.client = "ios"
+    rows, warns = [], []
+    now = datetime.now().astimezone()
+    for c in resolve_cameras(cl, a.camera):
+        cid = str(c.get("cameraId"))
+        cam = c
+        if not isinstance(c.get("status"), dict):
+            r = cl.get(f"cameras/{cid}")
+            cam = r.get("response", r)
+        st = cam.get("status") or {}
+        name = cam_name(cam) or cam_name(c)
+        batt = st.get("batteryLevel")
+        mem, lim = st.get("memory"), st.get("memoryLimit")
+        try:
+            used = round((float(lim) - float(mem)) * 100 / float(lim)) if lim else None
+        except (TypeError, ValueError):
+            used = None
+        seen = parse_ts(st.get("lastTransmissionTimestamp"))
+        ago_h = (now - seen).total_seconds() / 3600 if seen else None
+        row = {"camera": name, "camera_id": cid, "battery": batt, "signal": st.get("signal"),
+               "sd_used_percent": used, "last_checkin": seen.astimezone().isoformat() if seen else None,
+               "hours_since_checkin": round(ago_h, 1) if ago_h is not None else None,
+               "temperature": st.get("temperature"), "power_source": st.get("voltagesource"),
+               "firmware": cam.get("firmwareVersion") or st.get("firmwareVersion"),
+               "hardware": cam.get("hardwareVersion"), "warnings": []}
+        try:
+            if batt is not None and float(batt) < a.battery_warn:
+                row["warnings"].append(f"battery {batt}%")
+        except (TypeError, ValueError):
+            pass
+        if used is not None and used >= a.sd_warn:
+            row["warnings"].append(f"SD card {used}% full")
+        if ago_h is None or ago_h > a.stale_hours:
+            row["warnings"].append("no check-in for " + (f"{ago_h:.0f} h" if ago_h is not None else "unknown time"))
+        rows.append(row)
+        warns += [(name, w) for w in row["warnings"]]
+    if a.json:
+        print(json.dumps(rows, indent=2))
+    else:
+        print(f"{'Camera':22} {'Battery':>8} {'Signal':>6} {'SD used':>8}  {'Last check-in':24} {'Firmware':10}")
+        for r in rows:
+            last = (f"{parse_ts(r['last_checkin']).astimezone():%Y-%m-%d %H:%M}" +
+                    f" ({r['hours_since_checkin']:.0f}h)") if r["last_checkin"] else "unknown"
+            pct = lambda v: f"{v}%" if v not in (None, "") else "?"
+            print(f"{r['camera'][:22]:22} {pct(r['battery']):>8} {str(r['signal'] if r['signal'] is not None else '?'):>6} "
+                  f"{pct(r['sd_used_percent']):>8}  {last:24} {str(r['firmware'] or '?'):10}"
+                  + ("   ! " + "; ".join(r["warnings"]) if r["warnings"] else ""))
+        print(f"\n{len(rows)} camera(s), {len(warns)} warning(s).")
+    if warns and a.fail_on_warn:
+        sys.exit(4)
+
+
+# ------------------------------------------------------------------ export ----
+def cmd_export(a):
+    cl = Client()
+    Client.client = "ios"
+    start = local_day(a.date_from) if a.date_from else datetime(1970, 1, 1, tzinfo=timezone.utc)
+    end = local_day(a.date_to, end=True) if a.date_to else datetime.now().astimezone() + timedelta(days=1)
+    cams = resolve_cameras(cl, a.camera)
+    names = {str(c.get("cameraId")): cam_name(c) for c in cams}
+    try:
+        tag_names = {str(t.get("tagId")): t.get("name") for t in get_tags(cl)}
+    except requests.HTTPError:
+        tag_names = {}
+    params = dict(tag_params(cl, a), includeWeatherData="true")
+    rows, scanned = [], 0
+    for page in cl.photos(",".join(names) if a.camera else None, **params):
+        scanned += len(page)
+        times = [photo_time(p) for p in page]
+        for p, t in zip(page, times):
+            if t and start <= t < end and str(p.get("cameraId")) in names:
+                rows.append(photo_meta(p, names, tag_names))
+        shown = min(len(rows), a.limit) if a.limit else len(rows)
+        print(f"\r  scanned {scanned} photos, {shown} match", end="", flush=True, file=sys.stderr)
+        known = [t for t in times if t]
+        if known and known[0] >= known[-1] and all(t < start for t in known):
+            break
+        if a.limit and len(rows) >= a.limit:
+            rows = rows[: a.limit]
+            break
+    print(file=sys.stderr)
+    if rows and tag_names:
+        # The photo list doesn't include tags, so ask Reveal for each tag's photos instead.
+        want = {r["photo_id"] for r in rows}
+        found: dict[str, list[str]] = {}
+        for tid, tname in tag_names.items():
+            for page in cl.photos(",".join(names) if a.camera else None, tagIds=tid):
+                for p in page:
+                    if str(p.get("photoId")) in want:
+                        found.setdefault(str(p.get("photoId")), []).append(str(tname))
+                times = [photo_time(p) for p in page]
+                known = [t for t in times if t]
+                if known and known[0] >= known[-1] and all(t < start for t in known):
+                    break
+        for r in rows:
+            if not r["tags"] and r["photo_id"] in found:
+                r["tags"] = "|".join(found[r["photo_id"]])
+    fmt = a.format or ("json" if a.out and a.out.lower().endswith(".json") else "csv")
+    out = Path(a.out or f"reveal-export_{datetime.now():%Y-%m-%d_%H%M%S}.{fmt}").expanduser()
+    out.parent.mkdir(parents=True, exist_ok=True)
+    if fmt == "json":
+        out.write_text(json.dumps(rows, indent=2), encoding="utf-8")
+    else:
+        with open(out, "w", newline="", encoding="utf-8") as f:
+            w = csv.DictWriter(f, fieldnames=EXPORT_COLS)
+            w.writeheader()
+            w.writerows(rows)
+    print(f"Exported {len(rows)} photo record(s) to {out.resolve()}")
+
+
+# -------------------------------------------------------------------- EXIF ----
+def _need_piexif():
+    try:
+        import piexif  # noqa: F401
+        return piexif
+    except ImportError:
+        sys.exit("EXIF writing needs the 'piexif' package: pip install piexif")
+
+
+def _rational(x: float):
+    d = int(x)
+    m_f = (x - d) * 60
+    m = int(m_f)
+    s = round((m_f - m) * 60 * 10000)
+    return ((d, 1), (m, 1), (s, 10000))
+
+
+def write_exif(path: Path, taken: datetime, camera: str = "", hardware: str = "", gps=None) -> bool:
+    """Stamp a JPEG with the capture time, camera name and (optionally) the camera's map pin."""
+    piexif = _need_piexif()
+    with open(path, "rb") as f:
+        if f.read(2) != b"\xff\xd8":
+            return False
+    try:
+        ex = piexif.load(str(path))
+    except Exception:
+        ex = {"0th": {}, "Exif": {}, "GPS": {}, "1st": {}, "thumbnail": None}
+    loc = taken.astimezone()
+    stamp = loc.strftime("%Y:%m:%d %H:%M:%S").encode()
+    off = loc.strftime("%z")
+    off = (off[:3] + ":" + off[3:]).encode() if off else b""
+    ex["0th"][piexif.ImageIFD.Make] = b"Tactacam"
+    ex["0th"][piexif.ImageIFD.Model] = (f"Reveal {hardware}".strip()).encode()
+    if camera:
+        ex["0th"][piexif.ImageIFD.ImageDescription] = camera.encode("utf-8")
+    ex["0th"][piexif.ImageIFD.DateTime] = stamp
+    ex["Exif"][piexif.ExifIFD.DateTimeOriginal] = stamp
+    ex["Exif"][piexif.ExifIFD.DateTimeDigitized] = stamp
+    if off and hasattr(piexif.ExifIFD, "OffsetTimeOriginal"):
+        ex["Exif"][piexif.ExifIFD.OffsetTimeOriginal] = off
+        ex["Exif"][piexif.ExifIFD.OffsetTime] = off
+    if gps:
+        lat, lon = gps
+        ex["GPS"] = {piexif.GPSIFD.GPSVersionID: (2, 3, 0, 0),
+                     piexif.GPSIFD.GPSLatitudeRef: b"N" if lat >= 0 else b"S",
+                     piexif.GPSIFD.GPSLatitude: _rational(abs(lat)),
+                     piexif.GPSIFD.GPSLongitudeRef: b"E" if lon >= 0 else b"W",
+                     piexif.GPSIFD.GPSLongitude: _rational(abs(lon))}
+    try:
+        data = piexif.dump(ex)
+    except Exception:
+        ex["Exif"].pop(piexif.ExifIFD.MakerNote, None)
+        ex["thumbnail"], ex["1st"] = None, {}
+        data = piexif.dump(ex)
+    piexif.insert(data, str(path))
+    return True
+
+
+def stamp_exif(cl, items, names: dict, use_gps: bool = True) -> int:
+    """items: (path, photo_record_or_None, taken_datetime). Camera pins are looked up once per camera."""
+    _need_piexif()
+    pins, hw = {}, {}
+    n = 0
+    for path, p, t in items:
+        cid = str((p or {}).get("cameraId", "")) if p else ""
+        if use_gps and cid and cid not in pins:
+            try:
+                r = cl.get(f"cameras/{cid}")
+                cam = r.get("response", r)
+                g = _gps_of(cam)
+                pins[cid] = g[:2] if g else None
+                hw[cid] = cam.get("hardwareVersion", "")
+            except requests.HTTPError:
+                pins[cid] = None
+        try:
+            if write_exif(Path(path), t, names.get(cid, "") or (p or {}).get("cameraName", ""),
+                          hw.get(cid, "") or (p or {}).get("hardwareVersion", ""), pins.get(cid) if use_gps else None):
+                n += 1
+        except Exception as e:  # never fail a download over EXIF
+            print(f"  EXIF skipped for {Path(path).name}: {e}")
+    return n
+
+
+def cmd_exif(a):
+    """Add EXIF to photos already downloaded, using the manifest.csv files in a folder."""
+    cl = Client()
+    Client.client = "ios"
+    root = Path(a.folder).expanduser()
+    if not root.is_dir():
+        sys.exit(f"Folder not found: {root}")
+    items, names = [], {}
+    for man in root.rglob("manifest.csv"):
+        with open(man, newline="", encoding="utf-8") as f:
+            for row in csv.DictReader(f):
+                path = man.parent / row.get("file", "")
+                t = parse_ts(row.get("taken_local"))
+                if not (t and path.is_file() and path.suffix.lower() in (".jpg", ".jpeg")):
+                    continue
+                cid = row.get("camera_id", "")
+                names[cid] = row.get("camera_name", "") or names.get(cid, "")
+                items.append((path, {"cameraId": cid, "cameraName": row.get("camera_name", "")}, t))
+    if not items:
+        print("No downloaded JPEGs found (looked for manifest.csv files).")
+        return
+    if a.dry_run:
+        print(f"{len(items)} photo(s) would get EXIF data.")
+        return
+    n = stamp_exif(cl, items, names, use_gps=not a.no_gps)
+    print(f"Wrote EXIF to {n} photo(s) under {root.resolve()}.")
+
+
+# ------------------------------------------------------------------ config ----
+CONFIG_FILE = Path(os.environ.get("REVEAL_CONFIG", Path.home() / ".config" / "reveal-cli" / "config.toml"))
+CONFIG_KEYS = {  # key -> (argument name, commands it applies to)
+    "client": ("client", None), "ua": ("ua", None),
+    "photos_dir": ("out", {"download", "hd download", "video download", "gallery download"}),
+    "workers": ("workers", {"download"}),
+    "with_weather": ("with_weather", {"download"}),
+    "exif": ("exif", {"download", "hd download", "gallery download"}),
+}
+ARG_DEFAULTS = {"out": "reveal-photos", "workers": 4, "with_weather": False, "exif": False}
+CONFIG_TEMPLATE = '''# reveal_cli settings. Command-line options always win over these.
+# Uncomment and edit the lines you want.
+
+# client = "ios"                      # identify as the iPhone app by default
+# photos_dir = "~/trailcam-photos"    # default --out for download, hd/video/gallery download
+# workers = 4                         # parallel downloads
+# with_weather = true                 # add weather columns to download manifests
+# exif = true                         # write EXIF (time, camera, map pin) into downloaded photos
+'''
+
+
+def load_config(path: Path = None) -> dict:
+    path = path or CONFIG_FILE
+    if not path.exists():
+        return {}
+    text = path.read_text(encoding="utf-8")
+    try:
+        try:
+            import tomllib as _toml
+        except ImportError:
+            import tomli as _toml
+        data = _toml.loads(text)
+    except ImportError:  # tiny fallback parser: key = value lines
+        data = {}
+        for ln in text.splitlines():
+            ln = ln.split("#", 1)[0].strip()
+            if "=" not in ln or ln.startswith("["):
+                continue
+            k, v = (x.strip() for x in ln.split("=", 1))
+            if v[:1] in "\"'":
+                v = v[1:-1]
+            elif v.lower() in ("true", "false"):
+                v = v.lower() == "true"
+            elif re.fullmatch(r"-?\d+", v):
+                v = int(v)
+            data[k] = v
+    except Exception as e:
+        sys.exit(f"Can't read {path}: {e}")
+    unknown = set(data) - set(CONFIG_KEYS)
+    if unknown:
+        print(f"Note: ignoring unknown setting(s) in {path}: {', '.join(sorted(unknown))}", file=sys.stderr)
+    return {k: v for k, v in data.items() if k in CONFIG_KEYS}
+
+
+def apply_config(a, cfg: dict) -> None:
+    path = " ".join(x for x in (a.cmd, getattr(a, "sub_cmd", None)) if x)
+    for key, val in cfg.items():
+        dest, cmds = CONFIG_KEYS[key]
+        if cmds is None:
+            if getattr(a, dest, None) is None:
+                setattr(a, dest, os.path.expanduser(val) if isinstance(val, str) else val)
+        elif path in cmds and hasattr(a, dest) and getattr(a, dest) == ARG_DEFAULTS.get(dest):
+            setattr(a, dest, os.path.expanduser(val) if isinstance(val, str) else val)
+
+
+def cmd_config_show(a):
+    print(f"Config file: {CONFIG_FILE}" + ("" if CONFIG_FILE.exists() else "  (not created yet)"))
+    cfg = load_config()
+    for k in CONFIG_KEYS:
+        print(f"  {k:14} {cfg.get(k, '(default)')}")
+    print("Create a template with: reveal config init")
+
+
+def cmd_config_init(a):
+    if CONFIG_FILE.exists() and not a.force:
+        sys.exit(f"{CONFIG_FILE} already exists (use --force to overwrite).")
+    CONFIG_FILE.parent.mkdir(parents=True, exist_ok=True)
+    CONFIG_FILE.write_text(CONFIG_TEMPLATE, encoding="utf-8")
+    print(f"Wrote {CONFIG_FILE}. Edit it to set your defaults.")
+
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="reveal", description="Unofficial Tactacam Reveal CLI")
-    ap.add_argument("--client", choices=["web", "ios"], default="web",
+    ap.add_argument("--client", choices=["web", "ios"], default=None,
                     help="identify as the web portal (default) or the iOS app")
+    ap.add_argument("--no-config", action="store_true", help=f"ignore the config file ({CONFIG_FILE})")
     ap.add_argument("--ua", help=f"mobile user-agent string for --client ios (default {MOBILE_UA})")
     sub = ap.add_subparsers(dest="cmd", required=True)
+
+    def selectors(q, ids=True, tags=True):
+        q.add_argument("--from", dest="date_from", metavar="YYYY-MM-DD", help="taken on or after this day")
+        q.add_argument("--to", dest="date_to", metavar="YYYY-MM-DD", help="taken on or before this day")
+        q.add_argument("--camera", action="append", metavar="ID or NAME", help="limit to cameras (repeatable)")
+        if ids:
+            q.add_argument("--photo-id", action="append", metavar="ID",
+                           help="a photo: full photo ID, or camera file number (e.g. W1000521) with exactly one "
+                                "--camera (repeatable)")
+            q.add_argument("--ids-file", metavar="CSV", help="CSV with camera and photo_id columns")
+        if tags:
+            q.add_argument("--tag", action="append", metavar="NAME", help="only photos with this tag (repeatable)")
+            q.add_argument("--untagged", action="store_true", help="only photos with no tag")
+        q.add_argument("--limit", type=int, help="at most N items (newest first)")
 
     p = sub.add_parser("login", help="sign in and store tokens")
     p.add_argument("--email")
@@ -1507,6 +2342,10 @@ def main(argv=None):
     p.add_argument("--workers", type=int, default=4)
     p.add_argument("--limit", type=int, help="stop after N photos (for testing)")
     p.add_argument("--dry-run", action="store_true", help="list what would be downloaded")
+    p.add_argument("--tag", action="append", metavar="NAME", help="only photos with this tag (repeatable)")
+    p.add_argument("--untagged", action="store_true", help="only photos with no tag")
+    p.add_argument("--with-weather", action="store_true", help="add weather columns to manifest.csv")
+    p.add_argument("--exif", action="store_true", help="write time, camera name and map pin into each photo's EXIF")
     p.set_defaults(fn=cmd_download)
 
     p = sub.add_parser("motion", help="turn motion detection on/off")
@@ -1553,6 +2392,8 @@ def main(argv=None):
                        help="a photo: the full photo ID from manifest.csv, or the camera file number "
                             "(e.g. W1000521) together with exactly one --camera (repeatable)")
         q.add_argument("--limit", type=int, help="at most N photos (newest first)")
+        q.add_argument("--tag", action="append", metavar="NAME", help="only photos with this tag (repeatable)")
+        q.add_argument("--untagged", action="store_true", help="only photos with no tag")
         q.set_defaults(fn=fn)
         if nm == "request":
             q.add_argument("--ids-file", metavar="CSV",
@@ -1563,7 +2404,99 @@ def main(argv=None):
                            help="base folder; HD photos go in <base>/HD/<camera>/ with the same file name "
                                 "as the original (default ./reveal-photos)")
             q.add_argument("--again", action="store_true", help="re-download HD photos already downloaded")
+            q.add_argument("--exif", action="store_true", help="write time, camera name and map pin into EXIF")
             q.add_argument("--dry-run", action="store_true", help="list what would be downloaded")
+
+    p = sub.add_parser("status", help="battery, signal, SD card and last check-in for every camera")
+    p.add_argument("--camera", action="append", metavar="ID or NAME", help="camera (repeatable); default all")
+    p.add_argument("--battery-warn", type=float, default=20, metavar="PCT", help="warn below this battery %% (20)")
+    p.add_argument("--sd-warn", type=float, default=90, metavar="PCT", help="warn at this SD card %% full (90)")
+    p.add_argument("--stale-hours", type=float, default=26, metavar="H", help="warn after H hours without check-in (26)")
+    p.add_argument("--json", action="store_true", help="machine-readable output")
+    p.add_argument("--fail-on-warn", action="store_true", help="exit with code 4 if there are warnings")
+    p.set_defaults(fn=cmd_status)
+
+    p = sub.add_parser("export", help="export photo details and weather to CSV or JSON (no downloading)")
+    selectors(p, ids=False)
+    p.add_argument("--out", metavar="FILE", help="file to write (default reveal-export_<time>.csv)")
+    p.add_argument("--format", choices=["csv", "json"], help="default: from --out, else csv")
+    p.set_defaults(fn=cmd_export)
+
+    p = sub.add_parser("exif", help="write EXIF (time, camera, map pin) into photos already downloaded")
+    p.add_argument("folder", help="folder to scan for manifest.csv files, e.g. your photos folder")
+    p.add_argument("--no-gps", action="store_true", help="don't add the camera's map pin")
+    p.add_argument("--dry-run", action="store_true", help="count the photos without changing them")
+    p.set_defaults(fn=cmd_exif)
+
+    p = sub.add_parser("tags", help="list the photo tags in your account")
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(fn=cmd_tags)
+
+    p = sub.add_parser("tag", help="set or clear the tag on photos")
+    tsub = p.add_subparsers(dest="tag_cmd", required=True)
+    q = tsub.add_parser("set", help='tag photos, e.g. tag set Buck --camera "North Ridge" --photo-id W1000262')
+    q.add_argument("tag_name", metavar="TAG")
+    selectors(q)
+    q.add_argument("-y", "--yes", action="store_true", help="skip the confirmation question")
+    q.set_defaults(fn=cmd_tag_set, clear=False)
+    q = tsub.add_parser("clear", help="remove the tag from photos")
+    selectors(q)
+    q.add_argument("-y", "--yes", action="store_true", help="skip the confirmation question")
+    q.set_defaults(fn=cmd_tag_set, clear=True, tag_name=None)
+
+    p = sub.add_parser("gallery", help="list, create and fill galleries (photo albums)")
+    gsub = p.add_subparsers(dest="gallery_cmd", required=True)
+    q = gsub.add_parser("list", help="list galleries")
+    q.add_argument("--json", action="store_true")
+    q.set_defaults(fn=cmd_gallery_list)
+    q = gsub.add_parser("create", help="create a gallery")
+    q.add_argument("name")
+    q.set_defaults(fn=cmd_gallery_create)
+    q = gsub.add_parser("rename", help="rename a gallery")
+    q.add_argument("name")
+    q.add_argument("new_name")
+    q.add_argument("-y", "--yes", action="store_true")
+    q.set_defaults(fn=cmd_gallery_rename)
+    q = gsub.add_parser("delete", help="delete a gallery (its photos are kept)")
+    q.add_argument("name")
+    q.add_argument("-y", "--yes", action="store_true")
+    q.set_defaults(fn=cmd_gallery_delete)
+    for nm, fn, hlp in (("add", cmd_gallery_add, 'add photos, e.g. gallery add "Bucks 2026" --tag Buck'),
+                        ("remove", cmd_gallery_remove, "remove photos from a gallery")):
+        q = gsub.add_parser(nm, help=hlp)
+        q.add_argument("name", help="gallery name")
+        selectors(q)
+        q.add_argument("-y", "--yes", action="store_true", help="skip the confirmation question")
+        q.set_defaults(fn=fn)
+    q = gsub.add_parser("download", help="download a gallery's photos to <out>/Galleries/<name>/")
+    q.add_argument("name")
+    q.add_argument("--out", default="reveal-photos", help="base folder (default ./reveal-photos)")
+    q.add_argument("--exif", action="store_true", help="write time, camera name and map pin into EXIF")
+    q.add_argument("--dry-run", action="store_true")
+    q.set_defaults(fn=cmd_gallery_download)
+
+    p = sub.add_parser("video", help="list, request and download videos")
+    vsub = p.add_subparsers(dest="video_cmd", required=True)
+    q = vsub.add_parser("list", help="list videos")
+    selectors(q, ids=False, tags=False)
+    q.set_defaults(fn=cmd_video_list)
+    q = vsub.add_parser("download", help="download videos to <out>/Videos/<camera>/")
+    selectors(q, ids=False, tags=False)
+    q.add_argument("--out", default="reveal-photos", help="base folder (default ./reveal-photos)")
+    q.add_argument("--again", action="store_true", help="re-download videos already downloaded")
+    q.add_argument("--dry-run", action="store_true")
+    q.set_defaults(fn=cmd_video_download)
+    q = vsub.add_parser("request", help="ask cameras to record/upload video clips for photos")
+    selectors(q)
+    q.add_argument("-y", "--yes", action="store_true", help="skip the confirmation question")
+    q.set_defaults(fn=cmd_video_request)
+
+    p = sub.add_parser("config", help="show or create the config file with your defaults")
+    csub = p.add_subparsers(dest="config_cmd", required=True)
+    csub.add_parser("show", help="show the config file location and values").set_defaults(fn=cmd_config_show)
+    q = csub.add_parser("init", help="write a commented template config file")
+    q.add_argument("--force", action="store_true", help="overwrite an existing file")
+    q.set_defaults(fn=cmd_config_init)
 
     p = sub.add_parser("location", help="show or set cameras' map pins (GPS location)")
     lsub = p.add_subparsers(dest="loc_cmd", required=True)
@@ -1625,6 +2558,11 @@ def main(argv=None):
     p.set_defaults(fn=cmd_raw)
 
     a = ap.parse_args(argv)
+    a.sub_cmd = next((getattr(a, d) for d in ("hd_cmd", "loc_cmd", "settings_cmd", "tag_cmd", "gallery_cmd",
+                                               "video_cmd", "config_cmd") if getattr(a, d, None)), None)
+    if not a.no_config and a.cmd != "config":
+        apply_config(a, load_config())
+    a.client = a.client or "web"
     Client.client = a.client
     if a.ua:
         Client.mobile_ua = a.ua
@@ -1633,7 +2571,8 @@ def main(argv=None):
     except requests.HTTPError as e:
         sys.exit(f"API error: {e.response.status_code} {e.response.text[:300]}")
     except KeyboardInterrupt:
-        sys.exit("\nInterrupted. Re-run with --resume to finish this pull; completed files are skipped.")
+        sys.exit("\nInterrupted. Re-running the same command skips anything already done "
+                 "(for download, add --resume).")
 
 
 if __name__ == "__main__":

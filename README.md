@@ -1,6 +1,6 @@
 # reveal_cli
 
-An unofficial, source-available command-line tool for **Tactacam Reveal** cellular trail cameras. Bulk-download photos by date range or incrementally, request and download HD originals, change camera settings across many cameras at once, set map pins, and clean up old photos, all from one Python script.
+An unofficial, source-available command-line tool for **Tactacam Reveal** cellular trail cameras. Bulk-download photos and videos by date range or incrementally, request HD originals, check every camera's battery and signal, tag photos and fill galleries, export photo and weather data, write EXIF into your photos, change camera settings across many cameras at once, set map pins, and clean up old photos, all from one Python script.
 
 > [!WARNING]
 > **Disclaimer: unofficial, unaffiliated, use at your own risk.**
@@ -18,51 +18,56 @@ An unofficial, source-available command-line tool for **Tactacam Reveal** cellul
 1. [Requirements and setup](#1-requirements-and-setup)
 2. [How commands are written](#2-how-commands-are-written)
 3. [Signing in](#3-signing-in)
-4. [Cameras](#4-cameras)
+4. [Cameras and status](#4-cameras-and-status)
 5. [Downloading photos](#5-downloading-photos)
 6. [HD photos](#6-hd-photos)
-7. [Camera settings](#7-camera-settings)
-8. [Map pins](#8-map-pins)
-9. [Deleting photos](#9-deleting-photos)
-10. [Troubleshooting tools](#10-troubleshooting-tools)
-11. [Running on a schedule](#11-running-on-a-schedule)
-12. [Files the tool creates](#12-files-the-tool-creates)
-13. [Troubleshooting](#13-troubleshooting)
+7. [Videos](#7-videos)
+8. [Tags and galleries](#8-tags-and-galleries)
+9. [Camera settings](#9-camera-settings)
+10. [Map pins](#10-map-pins)
+11. [Deleting photos](#11-deleting-photos)
+12. [Troubleshooting tools](#12-troubleshooting-tools)
+13. [Your defaults: the config file](#13-your-defaults-the-config-file)
+14. [Running on a schedule](#14-running-on-a-schedule)
+15. [Files the tool creates](#15-files-the-tool-creates)
+16. [Troubleshooting](#16-troubleshooting)
 
 ---
 
 ## 1. Requirements and setup
 
 - Python 3.9 or newer (macOS, Linux or Windows)
-- Two packages: `requests` and `pycognito` (see `requirements.txt`)
 - A Tactacam Reveal account with at least one camera
 
-### Install
+### Install (recommended)
 
-Keep the tool in its own folder with a private Python environment:
+[pipx](https://pipx.pypa.io) installs the tool in its own environment and gives you a `reveal` command:
+
+```bash
+pipx install git+https://github.com/jrprice78/reveal_cli.git
+reveal --help
+
+# later, to update
+pipx upgrade reveal-cli
+```
+
+The examples below use `reveal ...`. If you run the script directly instead, use `python reveal.py ...`.
+
+### Install from a copy of the repository
 
 ```bash
 git clone https://github.com/jrprice78/reveal_cli.git
 cd reveal_cli
 python3 -m venv reveal-env
-reveal-env/bin/pip install -r requirements.txt     # Windows: reveal-env\Scripts\pip install -r requirements.txt
+reveal-env/bin/pip install .                       # Windows: reveal-env\Scripts\pip install .
+reveal-env/bin/reveal --help
 ```
 
-### Every time you open a terminal
+Or, without installing, use `reveal-env/bin/pip install -r requirements.txt` and run `python reveal.py ...`.
 
-```bash
-cd reveal_cli
-source reveal-env/bin/activate                     # Windows: reveal-env\Scripts\activate
-python reveal.py --help
-```
+Dependencies: `requests`, `pycognito`, `piexif` (for EXIF), and `tomli` on Python older than 3.11.
 
-Or call the environment's Python directly without activating (this is also what scheduled jobs should do):
-
-```bash
-/path/to/reveal_cli/reveal-env/bin/python /path/to/reveal_cli/reveal.py cameras
-```
-
-> `ModuleNotFoundError: No module named 'requests'` means the command ran under a Python without the packages (often plain `python3`). Activate the environment or use its Python as shown above.
+> `ModuleNotFoundError: No module named 'requests'` means the command ran under a Python without the packages. Use the `reveal` command from pipx, or the environment's own Python.
 
 ---
 
@@ -71,23 +76,24 @@ Or call the environment's Python directly without activating (this is also what 
 Options for the whole tool go **before** the command name; options for the command go after it.
 
 ```
-python reveal.py [--client ios] <command> [options]
+reveal [--client ios] <command> [options]
 ```
 
 ### Global options
 
 | Option | What it does |
 |---|---|
-| `--client ios` | Identify as the Reveal iPhone app. Recommended for everything. `settings set`, `hd`, `location` and `delete` always use it. |
+| `--client ios` | Identify as the Reveal iPhone app. Recommended for everything. Most commands that read or change camera data always use it. |
 | `--client web` | Identify as the web portal (the default). |
 | `--ua STRING` | Override the iPhone app identifier. Only needed if the server starts rejecting the built-in one (captured from Reveal 5.12.1). Also settable with the `REVEAL_MOBILE_UA` environment variable. |
-| `-h`, `--help` | Help for any command, e.g. `python reveal.py hd request --help`. |
+| `--no-config` | Ignore your config file for this run (see section 13). |
+| `-h`, `--help` | Help for any command, e.g. `reveal hd request --help`. |
 
 ### Picking cameras
 
 Camera IDs and names come from the `cameras` command. Most commands take `--camera`, which you can repeat.
 
-- **settings, hd, location** and **delete** accept an ID, a full name, or a unique part of a name (`--camera "North Ridge"` or `--camera ridge`). If a name matches more than one camera, the command stops and lists them instead of guessing.
+- **status, settings, hd, video, tag, gallery, export, location** and **delete** accept an ID, a full name, or a unique part of a name (`--camera "North Ridge"` or `--camera ridge`). If a name matches more than one camera, the command stops and lists them instead of guessing.
 - **download, motion, inspect, rename** and **snap** need the camera ID.
 
 ### Dates and photo IDs
@@ -105,7 +111,7 @@ Each camera numbers its own photos (W1000308, W1000309, ...), so the same number
 Signs in and saves the session so later commands don't ask again. You're prompted for your password; it is never stored.
 
 ```bash
-python reveal.py login --email you@example.com
+reveal login --email you@example.com
 ```
 
 | Option | What it does |
@@ -119,31 +125,57 @@ The session renews itself. Eventually the server requires a fresh sign-in; comma
 Deletes the saved session from this computer.
 
 ```bash
-python reveal.py logout
+reveal logout
 ```
 
 ---
 
-## 4. Cameras
+## 4. Cameras and status
 
 ### `cameras`
 
 Lists your cameras with their IDs and names.
 
 ```bash
-python reveal.py --client ios cameras
+reveal --client ios cameras
 ```
 
 | Option | What it does |
 |---|---|
 | `--json` | Print everything the server returns for each camera (status, battery, signal, firmware, settings and more). |
 
+### `status`
+
+One line per camera with battery, signal, how full the SD card is, the last check-in and firmware, plus warnings.
+
+```bash
+reveal status
+reveal status --json --fail-on-warn        # for scripts: exit code 4 if anything needs attention
+```
+
+```
+Camera                  Battery Signal  SD used  Last check-in            Firmware
+North Ridge                 85%      3      90%  2026-11-29 13:28 (3h)    2.3.17   ! SD card 90% full
+Creek Crossing              12%      1      97%  2026-11-28 00:28 (40h)   ?        ! battery 12%; SD card 97% full; no check-in for 40 h
+```
+
+| Option | What it does |
+|---|---|
+| `--camera ID or NAME` | Cameras to show (repeatable). Default: all. |
+| `--battery-warn PCT` | Warn below this battery percentage. Default: 20. |
+| `--sd-warn PCT` | Warn when the SD card is this full. Default: 90. |
+| `--stale-hours H` | Warn when a camera hasn't checked in for H hours. Default: 26. |
+| `--json` | Machine-readable output. |
+| `--fail-on-warn` | Exit with code 4 if there are any warnings. |
+
+Values are as the camera reports them. Signal is the camera's own scale.
+
 ### `rename`
 
 Renames a camera, after showing the old and new name.
 
 ```bash
-python reveal.py --client ios rename 860000000000001 "Creek Crossing"
+reveal --client ios rename 860000000000001 "Creek Crossing"
 ```
 
 | Option | What it does |
@@ -159,7 +191,7 @@ python reveal.py --client ios rename 860000000000001 "Creek Crossing"
 Asks a camera for an on-demand photo, which arrives after its next connection. Depending on your plan this may use on-demand credits.
 
 ```bash
-python reveal.py --client ios snap 860000000000001
+reveal --client ios snap 860000000000001
 ```
 
 | Option | What it does |
@@ -172,8 +204,8 @@ python reveal.py --client ios snap 860000000000001
 Turns motion detection on or off. Without `--camera` it applies to every camera.
 
 ```bash
-python reveal.py --client ios motion off --camera 860000000000001
-python reveal.py --client ios motion on
+reveal --client ios motion off --camera 860000000000001
+reveal --client ios motion on
 ```
 
 | Option | What it does |
@@ -212,23 +244,30 @@ reveal-photos/
 | `--workers N` | Parallel downloads. Default: 4. |
 | `--limit N` | Stop after N photos (handy for a first test). |
 | `--dry-run` | List what would be downloaded, without downloading. |
+| `--tag NAME` | Only photos with this tag (repeatable). See section 8. |
+| `--untagged` | Only photos with no tag. |
+| `--with-weather` | Add weather columns to `manifest.csv` (temperature, wind, pressure, moon and sun phase). |
+| `--exif` | Write the capture time, camera name and the camera's map pin into each photo's EXIF (see below). |
 
 #### Examples
 
 ```bash
 # Every photo from every camera
-python reveal.py --client ios download
+reveal --client ios download
 
 # Preview, then a 10-photo test
-python reveal.py --client ios download --from 2026-11-01 --dry-run
-python reveal.py --client ios download --from 2026-11-01 --limit 10
+reveal --client ios download --from 2026-11-01 --dry-run
+reveal --client ios download --from 2026-11-01 --limit 10
 
 # A date range from two cameras into a chosen folder
-python reveal.py --client ios download --from 2026-11-01 --to 2026-11-24 \
+reveal --client ios download --from 2026-11-01 --to 2026-11-24 \
     --camera 860000000000001 --camera 860000000000002 --out ~/trailcam-photos
 
+# Only bucks, with weather in the manifest and EXIF in the photos
+reveal --client ios download --from 2026-11-01 --tag Buck --with-weather --exif
+
 # Finish an interrupted pull
-python reveal.py --client ios download --resume
+reveal --client ios download --resume
 ```
 
 #### Incremental downloads with `--new`
@@ -243,8 +282,43 @@ python reveal.py --client ios download --resume
 - Only one `--new` run into the same folder can run at a time.
 
 ```bash
-python reveal.py --client ios download --new --from 2026-11-23 --out ~/trailcam-photos
+reveal --client ios download --new --from 2026-11-23 --out ~/trailcam-photos
 ```
+
+---
+
+### Writing EXIF into photos
+
+With `--exif` (on `download`, `hd download` and `gallery download`), each JPEG gets the time it was taken (with your time-zone offset), "Tactacam" and the camera's hardware version as make and model, the camera's name as the description, and the camera's map pin as GPS coordinates. Photo apps then sort by the real capture time and can show photos on a map.
+
+For photos you've already downloaded, `exif` adds the same data using the `manifest.csv` files in a folder:
+
+```bash
+reveal exif ~/trailcam-photos              # every pull, HD and gallery folder under it
+reveal exif ~/trailcam-photos --no-gps     # leave out the map pin
+reveal exif ~/trailcam-photos --dry-run    # just count
+```
+
+It changes the files in place; the pictures themselves are untouched.
+
+### `export`
+
+Writes photo details to a CSV or JSON file without downloading the photos: camera, time taken, time uploaded, type, HD status, tags, battery, signal and the weather Reveal recorded with each photo. Good for spreadsheets and pattern analysis.
+
+```bash
+reveal export --from 2026-11-01 --out november.csv
+reveal export --camera "North Ridge" --tag Buck --out bucks.json
+```
+
+| Option | What it does |
+|---|---|
+| `--from` / `--to` / `--camera` | Which photos. |
+| `--tag NAME` / `--untagged` | Only photos with (or without) a tag. |
+| `--limit N` | At most N photos, newest first. |
+| `--out FILE` | File to write. Default: `reveal-export_<time>.csv`. |
+| `--format csv\|json` | Default: from the file name, else CSV. |
+
+Columns: `photo_id, filename, camera_id, camera_name, taken_local, uploaded_local, photo_type, hd_in_cloud, video_id, tags, battery, signal, temperature, temp_12h_min, temp_12h_max, weather, wind_direction, wind_degrees, wind_speed, wind_gust, pressure, pressure_tendency, moon_phase, sun_phase, weather_observed`. Weather values are as Reveal reports them, in your account's units.
 
 ---
 
@@ -257,10 +331,10 @@ Cameras send a smaller version of each photo over cellular (about 1024×768). Th
 Asks cameras to upload HD originals. Photos that already have HD are skipped. Requests are sent in batches of up to 25, the same request the app makes.
 
 ```bash
-python reveal.py hd request --camera "North Ridge" --photo-id W1000262
-python reveal.py hd request --photo-id 860000000000001-100-2-11252026105648-W1000308.JPG
-python reveal.py hd request --camera "Creek Crossing" --from 2026-11-25
-python reveal.py hd request --ids-file hd_requests.csv --yes
+reveal hd request --camera "North Ridge" --photo-id W1000262
+reveal hd request --photo-id 860000000000001-100-2-11252026105648-W1000308.JPG
+reveal hd request --camera "Creek Crossing" --from 2026-11-25
+reveal hd request --ids-file hd_requests.csv --yes
 ```
 
 | Option | What it does |
@@ -269,6 +343,7 @@ python reveal.py hd request --ids-file hd_requests.csv --yes
 | `--ids-file CSV` | A list to request: columns `camera,photo_id`, one photo per line. `camera` can be a name or ID, and may be blank when `photo_id` is a full ID. |
 | `--from` / `--to` | Photos taken in this date range. |
 | `--camera ID or NAME` | Only these cameras (repeatable). |
+| `--tag NAME` / `--untagged` | Only photos with (or without) a tag. |
 | `--limit N` | At most N photos, newest first. |
 | `-y`, `--yes` | Skip the confirmation question (for unattended runs). |
 
@@ -289,7 +364,7 @@ Creek Crossing,W1000318
 Downloads HD originals that have arrived, into a fixed layout that mirrors the regular download so each HD file can be matched to its original by name.
 
 ```bash
-python reveal.py hd download --out ~/trailcam-photos
+reveal hd download --out ~/trailcam-photos
 ```
 
 ```
@@ -302,13 +377,115 @@ python reveal.py hd download --out ~/trailcam-photos
 | `--out FOLDER` | Base folder; HD files go in `FOLDER/HD/<camera>/`. Default: `reveal-photos`. |
 | `--from` / `--to` / `--camera` / `--photo-id` / `--limit` | Narrow which HD photos to fetch. |
 | `--again` | Download again even if already downloaded. |
+| `--exif` | Write time, camera name and map pin into each HD photo's EXIF. |
 | `--dry-run` | List what would be downloaded. |
 
 It remembers what it has fetched, so repeated runs only get newly arrived HD photos. Each file's size is checked: one that comes back at standard size (1280 px or less) isn't saved as HD and is retried next run.
 
 ---
 
-## 7. Camera settings
+## 7. Videos
+
+Video clips work like HD photos: **request** a clip for a photo, then **download** it after the camera's next check-in.
+
+### `video list`
+
+```bash
+reveal video list --from 2026-11-20 --camera "North Ridge"
+```
+
+Lists videos with the time, camera, file name and video ID. Clips that haven't finished uploading show as "(not ready)".
+
+### `video download`
+
+```bash
+reveal video download --out ~/trailcam-photos
+
+~/trailcam-photos/Videos/North Ridge/2026-11-25_080000_V0001.MP4
+~/trailcam-photos/Videos/manifest.csv
+```
+
+| Option | What it does |
+|---|---|
+| `--from` / `--to` / `--camera` / `--limit` | Which videos. |
+| `--out FOLDER` | Base folder; videos go in `FOLDER/Videos/<camera>/`. Default: `reveal-photos`. |
+| `--again` | Download again even if already downloaded. |
+| `--dry-run` | List what would be downloaded. |
+
+It remembers what it has fetched, so repeated runs only get new videos.
+
+### `video request`
+
+Asks cameras to upload a video clip for chosen photos. This may count against your plan.
+
+```bash
+reveal video request --camera "North Ridge" --photo-id W1000262
+reveal video request --ids-file video_requests.csv --yes
+```
+
+Photos are chosen exactly as for `hd request` (`--photo-id`, `--ids-file`, `--from`/`--to`, `--camera`, `--tag`, `--limit`).
+
+---
+
+## 8. Tags and galleries
+
+**Tags** are labels on individual photos, such as Buck, Doe or Turkey. **Galleries** are named albums. They're separate in Reveal: tagging a photo doesn't put it in a gallery. `gallery add --tag` bridges the two.
+
+### `tags`
+
+Lists the tags in your account. Use the names with `--tag` on `download`, `export`, `hd`, `video request` and `gallery add`, or `--untagged` for photos with no tag.
+
+```bash
+reveal tags
+```
+
+### `tag set` / `tag clear`
+
+Sets a photo's tag (replacing any existing one, as the app does) or removes it.
+
+```bash
+reveal tag set Buck --camera "North Ridge" --photo-id W1000262
+reveal tag set Doe --ids-file does.csv --yes
+reveal tag clear --camera "North Ridge" --photo-id W1000262
+```
+
+Photos are chosen as for `hd request`. It lists what will change and asks first.
+
+### `gallery list` / `create` / `rename` / `delete`
+
+```bash
+reveal gallery list
+reveal gallery create "Bucks 2026"
+reveal gallery rename "Bucks 2026" "Bucks 2026 season"
+reveal gallery delete "Bucks 2026 season"       # the photos themselves are kept
+```
+
+Galleries can be named in full or by a unique part of the name.
+
+### `gallery add` / `gallery remove`
+
+```bash
+reveal gallery add "Bucks 2026" --tag Buck                     # every photo tagged Buck
+reveal gallery add "Bucks 2026" --tag Buck --from 2026-11-01 --yes
+reveal gallery add "Best Of" --camera "North Ridge" --photo-id W1000262
+reveal gallery remove "Bucks 2026" --camera "Creek Crossing" --tag Buck
+```
+
+Photos are chosen with `--photo-id`, `--ids-file`, `--from`/`--to`, `--camera`, `--tag`/`--untagged` or `--limit`. Photos already in (or not in) the gallery are skipped, so re-running `gallery add --tag Buck` every day keeps a gallery in step with a tag.
+
+### `gallery download`
+
+```bash
+reveal gallery download "Bucks 2026" --out ~/trailcam-photos --exif
+
+~/trailcam-photos/Galleries/Bucks 2026/North Ridge/2026-11-20_070000_W1000025.JPG
+```
+
+Files already saved are skipped; `--dry-run` lists what would be downloaded.
+
+---
+
+## 9. Camera settings
 
 Settings are changed the way the iPhone app does it: the tool reads the camera's full settings list, changes only what you ask for, and sends the whole list back. Each camera is checked against its own list, so mixed hardware versions are handled.
 
@@ -319,8 +496,8 @@ Settings are changed the way the iPhone app does it: the tool reads the camera's
 Lists each setting, its current value and the allowed values.
 
 ```bash
-python reveal.py --client ios settings show --camera "North Ridge"
-python reveal.py --client ios settings show                 # all cameras
+reveal --client ios settings show --camera "North Ridge"
+reveal --client ios settings show                 # all cameras
 ```
 
 | Option | What it does |
@@ -333,10 +510,10 @@ python reveal.py --client ios settings show                 # all cameras
 Changes one or more settings on one or more cameras. Write each change as `"Option=Value"` using the names `settings show` lists (capital letters don't matter).
 
 ```bash
-python reveal.py settings set --camera "North Ridge" "Flash Power=Low"
-python reveal.py settings set --all "Motion Sensitivity=Level 7" "Night Mode=Balance"
-python reveal.py settings set --camera ridge "GPS Switch=ON" "GPS Number=Once/24 hours"
-python reveal.py settings set --file profile.txt --all
+reveal settings set --camera "North Ridge" "Flash Power=Low"
+reveal settings set --all "Motion Sensitivity=Level 7" "Night Mode=Balance"
+reveal settings set --camera ridge "GPS Switch=ON" "GPS Number=Once/24 hours"
+reveal settings set --file profile.txt --all
 ```
 
 | Option | What it does |
@@ -355,9 +532,9 @@ It lists every planned change for every camera and asks once. Cameras that alrea
 Saves one camera's settings as an editable file, with the allowed values after each line, to use as a template for other cameras.
 
 ```bash
-python reveal.py --client ios settings export --camera "North Ridge" --out profile.txt
+reveal --client ios settings export --camera "North Ridge" --out profile.txt
 # edit profile.txt: change values, delete lines you don't want to change
-python reveal.py settings set --file profile.txt --all
+reveal settings set --file profile.txt --all
 ```
 
 | Option | What it does |
@@ -369,7 +546,7 @@ python reveal.py settings set --file profile.txt --all
 
 ---
 
-## 8. Map pins
+## 10. Map pins
 
 Each camera can have a map pin (its location on the app's map). Cameras without built-in GPS only have the pin you set. Pins are stored to 5 decimal places, about 1 metre.
 
@@ -378,7 +555,7 @@ Each camera can have a map pin (its location on the app's map). Cameras without 
 Lists each camera's pin, when it was set, and whether the camera's own GPS is on.
 
 ```bash
-python reveal.py location show --links
+reveal location show --links
 ```
 
 | Option | What it does |
@@ -391,9 +568,9 @@ python reveal.py location show --links
 Sets one camera's pin, or several from a file.
 
 ```bash
-python reveal.py location set --camera "North Ridge" --at "45.12345, -90.12345"
-python reveal.py location set --camera "Creek Crossing" --lat 45.12400 --lon -90.12000
-python reveal.py location set --file pins.csv
+reveal location set --camera "North Ridge" --at "45.12345, -90.12345"
+reveal location set --camera "Creek Crossing" --lat 45.12400 --lon -90.12000
+reveal location set --file pins.csv
 ```
 
 | Option | What it does |
@@ -412,7 +589,7 @@ It shows each camera's old and new pin and the distance moved, then asks. A pin 
 Saves every camera's pin to a CSV you can edit in a spreadsheet and load back with `location import`. Cameras without a pin are included with blank coordinates.
 
 ```bash
-python reveal.py location export --out camera-pins.csv
+reveal location export --out camera-pins.csv
 ```
 
 ```csv
@@ -431,7 +608,7 @@ Creek Crossing,860000000000002,,,,,OFF
 Sets pins from an edited export. Only `latitude` and `longitude` are read; cameras are matched by `camera_id`, so renaming a camera doesn't break an old file. Rows with blank coordinates and rows that didn't change are skipped, so re-importing a file is safe.
 
 ```bash
-python reveal.py location import camera-pins.csv
+reveal location import camera-pins.csv
 ```
 
 | Option | What it does |
@@ -440,11 +617,16 @@ python reveal.py location import camera-pins.csv
 | `--force` | As for `location set`. |
 | `-y`, `--yes` | Skip the confirmation question. |
 
-Removing a pin isn't supported yet.
+Removing a pin isn't supported: Reveal's API keeps a camera's pin once it's set. You can move it with `location set`.
+
+---|---|
+| `--camera ID or NAME` | Camera to clear (repeatable). |
+| `--all` | Every camera with a pin. `--camera` or `--all` is required. |
+| `-y`, `--yes` | Skip the confirmation question. |
 
 ---
 
-## 9. Deleting photos
+## 11. Deleting photos
 
 ### `delete`
 
@@ -452,13 +634,13 @@ Deletes photos from the Reveal cloud. Without `--yes-delete` it only previews. O
 
 ```bash
 # 1. Preview and save the full list as a spreadsheet
-python reveal.py delete --older-than 30 --only-downloaded ~/trailcam-photos --report preview.csv
+reveal delete --older-than 30 --only-downloaded ~/trailcam-photos --report preview.csv
 
 # 2. Test on one photo
-python reveal.py delete --older-than 30 --only-downloaded ~/trailcam-photos --limit 1 --yes-delete
+reveal delete --older-than 30 --only-downloaded ~/trailcam-photos --limit 1 --yes-delete
 
 # 3. Delete the full set (you type the count it shows)
-python reveal.py delete --older-than 30 --only-downloaded ~/trailcam-photos --yes-delete
+reveal delete --older-than 30 --only-downloaded ~/trailcam-photos --yes-delete
 ```
 
 | Option | What it does |
@@ -485,14 +667,14 @@ python reveal.py delete --older-than 30 --only-downloaded ~/trailcam-photos --ye
 
 ---
 
-## 10. Troubleshooting tools
+## 12. Troubleshooting tools
 
 ### `inspect`
 
 Shows a few real photo records next to the date and link the tool reads from them. Links are shortened so nothing sensitive is printed.
 
 ```bash
-python reveal.py --client ios inspect --camera 860000000000001
+reveal --client ios inspect --camera 860000000000001
 ```
 
 | Option | What it does |
@@ -505,9 +687,9 @@ python reveal.py --client ios inspect --camera 860000000000001
 Calls any API path and prints the JSON reply. Anything other than GET asks first.
 
 ```bash
-python reveal.py --client ios raw photos/v2 size=2
-python reveal.py --client ios raw cameras/860000000000001
-python reveal.py --client ios raw -X PUT some/path -d '{"key": "value"}'
+reveal --client ios raw photos/v2 size=2
+reveal --client ios raw cameras/860000000000001
+reveal --client ios raw -X PUT some/path -d '{"key": "value"}'
 ```
 
 | Option | What it does |
@@ -522,7 +704,28 @@ python reveal.py --client ios raw -X PUT some/path -d '{"key": "value"}'
 
 ---
 
-## 11. Running on a schedule
+## 13. Your defaults: the config file
+
+Put options you always use in `~/.config/reveal-cli/config.toml` (or set `REVEAL_CONFIG` to another path). Options on the command line always win, and `--no-config` ignores the file for one run.
+
+```bash
+reveal config init      # write a commented template
+reveal config show      # where it is and what's set
+```
+
+```toml
+client = "ios"                      # identify as the iPhone app by default
+photos_dir = "~/trailcam-photos"    # default --out for download, hd/video/gallery download
+workers = 4                         # parallel downloads
+with_weather = true                 # weather columns in download manifests
+exif = true                         # write EXIF into downloaded photos
+```
+
+With that file, `reveal download --new` is the whole daily command.
+
+---
+
+## 14. Running on a schedule
 
 The tool has no scheduler of its own, but its commands are built to run unattended: `download --new` only fetches what's new, and the commands that change things have flags to skip questions (`--yes`, `--confirm-count`). Use your system's scheduler (cron on Linux, launchd on macOS, Task Scheduler on Windows) and call the environment's Python with full paths.
 
@@ -532,6 +735,8 @@ Example: daily at 6 AM with cron (`crontab -e`):
 0 6 * * *  /path/to/reveal_cli/reveal-env/bin/python /path/to/reveal_cli/reveal.py --client ios download --new --out /path/to/trailcam-photos >> /path/to/reveal.log 2>&1
 15 6 * * * /path/to/reveal_cli/reveal-env/bin/python /path/to/reveal_cli/reveal.py --client ios hd download --out /path/to/trailcam-photos >> /path/to/reveal.log 2>&1
 ```
+
+With pipx and a config file (section 13) this shrinks to `/path/to/reveal download --new` (find the path with `which reveal`). `reveal status --fail-on-warn` makes a handy daily check: it exits with code 4 when a battery is low, an SD card is nearly full or a camera has gone quiet.
 
 - Do the first `download --new --from ...` by hand, so a scheduled run can't pull your whole history by accident.
 - cron skips runs while the computer is asleep. On macOS, launchd's `StartCalendarInterval` runs a missed job when the Mac wakes.
@@ -545,11 +750,12 @@ Example: daily at 6 AM with cron (`crontab -e`):
 | `0` | Success (including "nothing new"). |
 | `1` | Error, e.g. not logged in, session expired, bad arguments. |
 | `2` | Some downloads or deletes failed; they can be retried. |
-| `3` | `hd request` sent what it could, but some lines couldn't be matched. |
+| `3` | A request (`hd`, `video`, `tag`, `gallery`) did what it could, but some photos couldn't be matched. |
+| `4` | `status --fail-on-warn` found something that needs attention. |
 
 ---
 
-## 12. Files the tool creates
+## 15. Files the tool creates
 
 | File | What it is |
 |---|---|
@@ -559,18 +765,22 @@ Example: daily at 6 AM with cron (`crontab -e`):
 | `<out>/.reveal.lock` | Hidden. Prevents two `--new` runs into one folder at once. |
 | `<out>/.reveal-hd-state.json` | Hidden. HD photos already downloaded. |
 | `<out>/HD/manifest.csv` | HD files: camera, time taken, full photo ID, width, height. |
+| `<out>/.reveal-video-state.json` | Hidden. Videos already downloaded. |
+| `<out>/Videos/manifest.csv`, `<out>/Galleries/<name>/manifest.csv` | Files saved by `video download` and `gallery download`. |
+| `~/.config/reveal-cli/config.toml` | Your defaults (section 13). |
+| `reveal-export_<time>.csv` | An `export` file, when `--out` isn't given. |
 | `reveal-deleted.log` | Every photo the `delete` command removed. |
 | `reveal-delete-preview_<time>.csv` | A delete preview report. |
 | `camera-pins.csv` | Default name for `location export`. |
 
 ---
 
-## 13. Troubleshooting
+## 16. Troubleshooting
 
 | Problem | Fix |
 |---|---|
 | `No module named 'requests'` | Activate the environment or call `reveal-env/bin/python` (section 1). |
-| Not logged in / Session expired | Run `python reveal.py login`. |
+| Not logged in / Session expired | Run `reveal login`. |
 | `download` finds 0 photos in range | Check the dates, then run `inspect` and look at the "reads time as" lines. If they look wrong, the API's photo format has changed. |
 | Unknown camera / matches several cameras | Run `cameras` and use the exact ID or a more specific name. |
 | `Can't apply: choose one of …` | That value isn't offered on that camera; use one of the listed values. |
@@ -579,6 +789,10 @@ Example: daily at 6 AM with cron (`crontab -e`):
 | Camera file numbers repeat across cameras | Add exactly one `--camera`, or use the full photo ID. |
 | Pin refused: more than 25 miles | Check latitude comes first and longitude has its minus sign; use `--force` if it's really right. |
 | Another download into this folder is already running | Wait for the other run, or delete a stale `.reveal.lock` if nothing is running. |
+| `EXIF writing needs the 'piexif' package` | Install it: `pip install piexif` (pipx installs it for you). |
+| `Tag '…' not found` / `Gallery '…' not found` | Run `reveal tags` or `reveal gallery list` for the exact names. |
+| A video shows "(not ready)" | The clip hasn't finished uploading; `video download` picks it up on a later run. |
+| A config setting seems ignored | Run `reveal config show`; command-line options win over the file, and `--no-config` skips it. |
 | API error 401 or 403 | Sign in again. If it persists with `--client ios`, the app's identifier may have changed; try `--client web` or `--ua`. |
 
 ---
