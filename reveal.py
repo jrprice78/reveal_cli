@@ -1493,64 +1493,6 @@ def cmd_download(a):
         sys.exit(2)
 
 
-# ------------------------------------------------------------- location clear ----
-# Reveal removes a map pin when the camera's gps is saved with blank values:
-# POST /cameras/{id} {"gps": {"latitude": "", "longitude": ""}}
-def cmd_location_clear(a):
-    cl = Client()
-    Client.client = "ios"
-    if not a.camera and not a.all:
-        sys.exit("Say which cameras: --camera ID or NAME (repeatable) or --all.")
-    plan = []
-    for c in resolve_cameras(cl, None if a.all else a.camera):
-        cid = str(c.get("cameraId"))
-        r = cl.get(f"cameras/{cid}")
-        cam = r.get("response", r)
-        g = _gps_of(cam)
-        if g:
-            plan.append((cid, cam_name(cam), g[:2]))
-        else:
-            print(f"  {cam_name(cam)}: no map pin; skipping")
-    if not plan:
-        print("Nothing to remove.")
-        return
-    print("Map pins to remove:")
-    for _, name, g in plan:
-        print(f"  {name:22} {g[0]:.5f}, {g[1]:.5f}")
-    confirm("\nRemove these pins? (Tip: 'location export' first if you may want them back.)", a.yes)
-    # Reveal rejects some ways of saying "no pin" with 400 Invalid Request (which
-    # changes nothing), so try the known forms in turn and confirm by reading back.
-    attempts = [("null gps", {"gps": None}), ("empty gps", {"gps": {}}),
-                ("blank coordinates", {"gps": {"latitude": "", "longitude": ""}})]
-    failed = 0
-    for cid, name, old in plan:
-        result, tried = None, []
-        for label, body in attempts:
-            try:
-                cl.request("POST", f"cameras/{cid}", body=body)
-            except requests.HTTPError as e:
-                tried.append(f"{label}: rejected ({e.response.status_code})")
-                continue
-            r = cl.get(f"cameras/{cid}")
-            now = _gps_of(r.get("response", r))
-            if now is None:
-                result = f"pin removed ({label})"
-                break
-            if abs(now[0] - old[0]) > 1e-5 or abs(now[1] - old[1]) > 1e-5:
-                cl.request("POST", f"cameras/{cid}",
-                           body={"gps": {"latitude": f"{old[0]:.5f}", "longitude": f"{old[1]:.5f}"}})
-                tried.append(f"{label}: saved an unexpected location, old pin put back")
-                break
-            tried.append(f"{label}: accepted but the pin stayed")
-        if result:
-            print(f"  {name}: {result}")
-        else:
-            failed += 1
-            print(f"  {name}: pin NOT removed - " + "; ".join(tried))
-    if failed:
-        sys.exit(2)
-
-
 # ============================================================== shared helpers
 MANIFEST_COLS = ["file", "camera_id", "camera_name", "taken_local", "photo_id", "metadata"]
 WEATHER_COLS = ["temperature", "temp_12h_min", "temp_12h_max", "weather", "wind_direction", "wind_degrees",
@@ -2572,11 +2514,6 @@ def main(argv=None):
                    help="allow a pin more than 25 miles from its old spot or your other cameras")
     q.add_argument("-y", "--yes", action="store_true", help="skip the confirmation question")
     q.set_defaults(fn=cmd_location_set)
-    q = lsub.add_parser("clear", help="remove cameras' map pins")
-    q.add_argument("--camera", action="append", metavar="ID or NAME", help="camera (repeatable)")
-    q.add_argument("--all", action="store_true", help="every camera")
-    q.add_argument("-y", "--yes", action="store_true", help="skip the confirmation question")
-    q.set_defaults(fn=cmd_location_clear)
     q = lsub.add_parser("export", help="save every camera's map pin to an editable CSV")
     q.add_argument("--out", default="camera-pins.csv", metavar="CSV", help="file to write (default camera-pins.csv)")
     q.add_argument("--camera", action="append", metavar="ID or NAME", help="camera (repeatable); default all")
