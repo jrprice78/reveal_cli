@@ -181,7 +181,7 @@ Values are as the camera reports them. Signal is the camera's own scale.
 
 ### `usage`
 
-Each camera's plan tier and billing cycle, Reveal's own usage counter, and how many photos the camera uploaded in the last day, week and 30 days (counted by the tool). Handy for spotting a camera that has gone quiet or one that's firing all day.
+Your plan's shared photo allowance, as the app's Account settings → Plan screen shows it, then each camera's share and how many photos it uploaded recently.
 
 ```bash
 reveal usage
@@ -189,13 +189,23 @@ reveal usage --days 14 --camera "North Ridge"
 reveal usage --json
 ```
 
+```
+Intermediate plan (monthly, 10 camera(s)): 1,234 of 5,000 photos used (25%), resets 2026-12-15 (16 days)
+
+Camera                 Plan          Billing  Reveal count  Last 1d  Last 7d Last 30d
+North Ridge            intermediate  month              20        2       17       30
+...
+```
+
+The allowance is the plan's per-camera photos multiplied by the number of cameras on it (for example 500 × 10 = 5,000 on the intermediate plan), plus any extra from add-ons or overage protection, and it resets at the end of each billing cycle. Pro plans show as unlimited. "Reveal count" is each camera's share of the plan usage; the "Last Nd" columns are photos the camera uploaded in that many days, counted by the tool.
+
 | Option | What it does |
 |---|---|
-| `--camera ID or NAME` | Cameras to show (repeatable). Default: all. |
+| `--camera ID or NAME` | Cameras to list (repeatable). The plan line always covers the whole plan. Default: all. |
 | `--days N` | Also count uploads in the last N days. |
-| `--json` | Machine-readable output. |
+| `--json` | Machine-readable output, with `plans` and `cameras` sections. |
 
-Reveal doesn't send a plan limit, and its counter isn't documented, so treat "Reveal count" as Reveal's own figure; the "Last Nd" columns are exact counts of uploads.
+Only the plan fields are read from your account record, which also holds personal details.
 
 ### `rename`
 

@@ -120,6 +120,12 @@ class FakeReveal:
                     cam["settings"] = body["settings"]
                 return {"messageCode": "Success", "response": dict(cam, cameraId=cid)}
             return {"response": dict(cam, cameraId=cid)}
+        if path == "account":
+            end = int((NOW + timedelta(days=16)).timestamp())
+            return {"response": {"email": "someone@example.com", "address": {"line1": "1 Example Rd"},
+                                 "subscription": {"photoUsage": {"intermediate": 1234},
+                                                  "photoQuota": {"intermediate": 1000, "intermediateOverage": 0},
+                                                  "monthlySubInfo": {"cycleEndTime": end, "planStatus": "active"}}}}
         if path == "photo-tags":
             return {"response": {"photoTags": self.tags}}
         if path == "photoGroups":

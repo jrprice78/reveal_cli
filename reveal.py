@@ -1602,6 +1602,38 @@ def cmd_download(a):
 
 
 # ------------------------------------------------------------------- usage ----
+def plan_allowance(cl, cams) -> list:
+    """The account's shared photo allowance per plan tier, as the app's Plan screen shows it:
+    used / (quota + extra), resetting at the billing cycle end. Only these fields are read
+    from the account record, which also holds personal details."""
+    try:
+        res = cl.get("account")
+    except requests.HTTPError:
+        return []
+    acct = res.get("response", res) if isinstance(res, dict) else {}
+    sub = acct.get("subscription") if isinstance(acct.get("subscription"), dict) else acct
+    usage = sub.get("photoUsage") if isinstance(sub.get("photoUsage"), dict) else {}
+    quota = sub.get("photoQuota") if isinstance(sub.get("photoQuota"), dict) else {}
+    plans = {}
+    for c in cams:
+        if c.get("planTier"):
+            key = (str(c["planTier"]), str(c.get("billingCycle") or "month"))
+            plans[key] = plans.get(key, 0) + 1
+    out = []
+    for (tier, cycle), n in sorted(plans.items()):
+        info = sub.get("yearlySubInfo" if cycle.startswith("year") else "monthlySubInfo") or {}
+        end = info.get("cycleEndTime") if isinstance(info, dict) else None
+        reset = datetime.fromtimestamp(float(end)).astimezone() if isinstance(end, (int, float)) else None
+        unlimited = tier.lower() == "pro" or quota.get(tier) == -1
+        base = quota.get(tier)
+        extra = quota.get(f"{tier}Overage") or 0
+        allowance = None if unlimited or base is None else int(base) + int(extra or 0)
+        out.append({"plan": tier, "billing": cycle, "cameras": n, "used": usage.get(tier),
+                    "allowance": "unlimited" if unlimited else allowance, "included": base, "extra": extra,
+                    "resets": reset.isoformat() if reset else None})
+    return out
+
+
 def cmd_usage(a):
     """Plan tier and Reveal's usage counters per camera, plus photo counts the tool works out itself."""
     cl = Client()
@@ -1640,9 +1672,28 @@ def cmd_usage(a):
                      "billing": c.get("billingCycle"), "reveal_photos": u.get("photos"),
                      "reveal_stored_photos": u.get("storedPhotos"),
                      **{f"uploaded_last_{w}d": counts[cid][w] for w in windows}})
+    plans = plan_allowance(cl, cl.cameras() if a.camera else cams)
     if a.json:
-        print(json.dumps(rows, indent=2))
+        print(json.dumps({"plans": plans, "cameras": rows}, indent=2))
         return
+    for pl in plans:
+        used, allow = pl["used"], pl["allowance"]
+        line = f"{str(pl['plan']).title()} plan ({pl['billing']}ly, {pl['cameras']} camera(s)): "
+        if allow == "unlimited":
+            line += f"{used if used is not None else '?'} photos used (unlimited)"
+        elif used is not None and allow:
+            line += f"{used:,} of {allow:,} photos used ({used * 100 / allow:.0f}%)"
+            if pl["extra"]:
+                line += f" - {pl['included']:,} included + {pl['extra']:,} extra"
+        else:
+            line += f"{used if used is not None else '?'} of {allow if allow else '?'} photos used"
+        if pl["resets"]:
+            r = parse_ts(pl["resets"])
+            days = max(0, (r - datetime.now().astimezone()).days)
+            line += f", resets {r:%Y-%m-%d} ({days} day{'s' if days != 1 else ''})"
+        print(line)
+    if plans:
+        print()
     head = "".join(f"{f'Last {w}d':>9}" for w in windows)
     print(f"{'Camera':22} {'Plan':13} {'Billing':8} {'Reveal count':>12}{head}")
     for r in rows:
@@ -1651,7 +1702,7 @@ def cmd_usage(a):
               + "".join(f"{r[f'uploaded_last_{w}d']:>9}" for w in windows))
     tot = "".join(f"{sum(r[f'uploaded_last_{w}d'] for r in rows):>9}" for w in windows)
     print(f"{'All cameras':22} {'':13} {'':8} {'':>12}{tot}")
-    print("\\n'Reveal count' is Reveal's own usage counter for the camera; 'Last Nd' columns are photos "
+    print("\n'Reveal count' is each camera's share of the plan usage above; 'Last Nd' columns are photos "
           "uploaded in that many days, counted by this tool.")
 
 
@@ -2582,7 +2633,7 @@ def main(argv=None):
     p.add_argument("--fail-on-warn", action="store_true", help="exit with code 4 if there are warnings")
     p.set_defaults(fn=cmd_status)
 
-    p = sub.add_parser("usage", help="plan tier, Reveal's usage counter and recent uploads per camera")
+    p = sub.add_parser("usage", help="plan allowance used, and photos per camera this cycle and recently")
     p.add_argument("--camera", action="append", metavar="ID or NAME", help="camera (repeatable); default all")
     p.add_argument("--days", type=int, metavar="N", help="also count uploads in the last N days (default 1, 7, 30)")
     p.add_argument("--json", action="store_true", help="machine-readable output")
