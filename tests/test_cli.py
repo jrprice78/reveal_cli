@@ -295,3 +295,30 @@ def test_status_shows_signal_percent(api, run):
     code, out = run("status")
     nr = next(l for l in out.splitlines() if l.startswith("North Ridge"))
     assert "75% Strong" in nr
+
+
+def test_exif_rewrites_hd_original_with_bad_tag_type(tmp_path):
+    import base64
+    from datetime import datetime, timezone
+    import piexif
+    from fake_reveal import SMALL_JPEG_B64
+    f = tmp_path / "hd.jpg"
+    f.write_bytes(base64.b64decode(SMALL_JPEG_B64))
+    zoom = piexif.TAGS["Exif"][piexif.ExifIFD.DigitalZoomRatio]
+    real_type = zoom["type"]
+    zoom["type"] = 3  # write DigitalZoomRatio as a whole number, like the camera's HD originals
+    try:
+        bad = piexif.dump({"0th": {}, "Exif": {piexif.ExifIFD.DigitalZoomRatio: 1,
+                                               piexif.ExifIFD.ExposureTime: (1, 250)},
+                           "GPS": {}, "1st": {}, "thumbnail": None})
+    finally:
+        zoom["type"] = real_type
+    piexif.insert(bad, str(f))
+    assert reveal.write_exif(f, datetime(2026, 11, 29, 18, 0, tzinfo=timezone.utc), "North Ridge", "R2.3",
+                             (45.12345, -90.12345))
+    ex = piexif.load(str(f))
+    assert ex["Exif"][piexif.ExifIFD.DigitalZoomRatio] == (1, 1)
+    assert ex["Exif"][piexif.ExifIFD.ExposureTime] == (1, 250)
+    assert ex["Exif"][piexif.ExifIFD.DateTimeOriginal]
+    assert ex["0th"][piexif.ImageIFD.ImageDescription] == b"North Ridge"
+    assert ex["GPS"][piexif.GPSIFD.GPSLatitudeRef] == b"N"

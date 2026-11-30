@@ -20,7 +20,7 @@ Required Notice: Copyright 2026 jrprice78 (https://github.com/jrprice78/reveal_c
 """
 from __future__ import annotations
 
-__version__ = "0.3.4"
+__version__ = "0.3.5"
 
 import argparse
 import concurrent.futures as cf
@@ -2431,11 +2431,55 @@ def write_exif(path: Path, taken: datetime, camera: str = "", hardware: str = ""
     try:
         data = piexif.dump(ex)
     except Exception:
+        # Some cameras (HD originals) store tags in a type piexif won't write back, e.g. DigitalZoomRatio
+        # as a whole number. Drop the maker note and preview, convert what can be converted, drop the rest.
         ex["Exif"].pop(piexif.ExifIFD.MakerNote, None)
         ex["thumbnail"], ex["1st"] = None, {}
+        _fix_exif_types(ex, piexif)
         data = piexif.dump(ex)
     piexif.insert(data, str(path))
     return True
+
+
+def _fix_exif_types(ex: dict, piexif) -> None:
+    """Convert tag values to the type piexif expects for that tag; drop tags it still can't write."""
+    from fractions import Fraction
+
+    def rat(v):
+        f = Fraction(v).limit_denominator(1000000)
+        return (f.numerator, f.denominator)
+
+    def conv(v, typ):
+        if typ in (5, 10):  # RATIONAL / SRATIONAL
+            if isinstance(v, (int, float)):
+                return rat(v)
+            if isinstance(v, tuple) and v and all(isinstance(x, (int, float)) for x in v) and len(v) != 2:
+                return tuple(rat(x) for x in v)
+        elif typ in (1, 3, 4, 9):  # BYTE / SHORT / LONG / SLONG
+            if isinstance(v, tuple) and len(v) == 2 and all(isinstance(x, int) for x in v) and v[1]:
+                return round(v[0] / v[1])
+            if isinstance(v, float):
+                return round(v)
+        elif typ == 2 and isinstance(v, (int, float)):  # ASCII
+            return str(v).encode()
+        return v
+
+    for ifd in ("0th", "Exif", "GPS", "Interop"):
+        tags = ex.get(ifd)
+        if not isinstance(tags, dict):
+            continue
+        for tag in list(tags):
+            info = piexif.TAGS.get(ifd, {}).get(tag)
+            if info is None:
+                del tags[tag]
+                continue
+            tags[tag] = conv(tags[tag], info["type"])
+            probe = {"0th": {}, "Exif": {}, "GPS": {}, "Interop": {}, "1st": {}, "thumbnail": None}
+            probe[ifd] = {tag: tags[tag]}
+            try:
+                piexif.dump(probe)
+            except Exception:
+                del tags[tag]
 
 
 def stamp_exif(cl, items, names: dict, use_gps: bool = True) -> int:
