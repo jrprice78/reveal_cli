@@ -190,7 +190,7 @@ reveal usage --json
 ```
 
 ```
-Intermediate plan (monthly, 10 camera(s)): 1,234 of 5,000 photos used (25%), resets 2026-12-15 (16 days)
+Intermediate plan (monthly, 10 camera(s)): 1,234 of 5,000 photos used (24.7%), resets 2026-12-15 (16 days)
 
 Camera                 Plan          Billing  Since 11-17 % of plan  Last 1d  Last 7d Last 30d
 North Ridge            intermediate  month          412      8.2%        2       17       30

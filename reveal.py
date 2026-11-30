@@ -1712,7 +1712,7 @@ def cmd_usage(a):
         if allow == "unlimited":
             line += f"{used if used is not None else '?'} photos used (unlimited)"
         elif used is not None and allow:
-            line += f"{used:,} of {allow:,} photos used ({used * 100 / allow:.0f}%)"
+            line += f"{used:,} of {allow:,} photos used ({used * 100 / allow:.1f}%)"
             if pl["extra"]:
                 line += f" - {pl['included']:,} included + {pl['extra']:,} extra"
         else:
