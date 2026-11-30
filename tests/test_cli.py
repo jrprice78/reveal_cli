@@ -180,12 +180,24 @@ def test_usage(api, run):
     assert "someone@example.com" not in out and "Example Rd" not in out
     assert code == 0 and nr["plan"] == "intermediate" and nr["reveal_photos"] == 20
     assert set(nr) >= {"uploaded_last_1d", "uploaded_last_7d", "uploaded_last_30d"}
+    start = reveal.cycle_start(plan["resets"], "month").timestamp() * 1000
+    want = sum(1 for p in api.photos.values() if p["cameraId"] == NR and p["createdTimestamp"] >= start)
+    assert nr["uploaded_this_cycle"] == want and nr["pct_of_plan"] == round(want * 100 / 1000, 1)
+
+
+def test_cycle_start_month_end():
+    assert reveal.cycle_start("2026-03-31T00:00:00+00:00", "month").strftime("%Y-%m-%d") == "2026-02-28"
+    assert reveal.cycle_start("2026-01-15T00:00:00+00:00", "month").strftime("%Y-%m-%d") == "2025-12-15"
+    assert reveal.cycle_start("2026-01-15T00:00:00+00:00", "year").strftime("%Y-%m-%d") == "2025-01-15"
 
 
 def test_usage_plan_line(api, run):
     code, out = run("usage")
     assert code == 0 and "Intermediate plan (monthly, 2 camera(s)): 1,234 of 1,000 photos used" in out
     assert "resets" in out and "someone@example.com" not in out
+    assert "% of plan" in out and "Since " in out
+    row = next(l for l in out.splitlines() if l.startswith("North Ridge"))
+    assert row.split()[5].endswith("%")
 
 
 def test_export_fills_tags(api, run, tmp_path):
