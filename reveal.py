@@ -1634,17 +1634,38 @@ def plan_allowance(cl, cams) -> list:
     return out
 
 
+def cycle_start(resets: str, billing: str):
+    """Start of the billing cycle that ends at `resets`: one month (or year) earlier."""
+    r = parse_ts(resets)
+    if str(billing).startswith("year"):
+        y, m = r.year - 1, r.month
+    else:
+        y, m = (r.year, r.month - 1) if r.month > 1 else (r.year - 1, 12)
+    for day in (r.day, 30, 29, 28):
+        try:
+            return r.replace(year=y, month=m, day=day)
+        except ValueError:
+            continue
+
+
 def cmd_usage(a):
-    """Plan tier and Reveal's usage counters per camera, plus photo counts the tool works out itself."""
+    """Plan allowance, plus per-camera photo counts the tool works out itself (this cycle and recent days)."""
     cl = Client()
     Client.client = "ios"
     cams = resolve_cameras(cl, a.camera)
     names = {str(c.get("cameraId")): cam_name(c) for c in cams}
+    plans = plan_allowance(cl, cl.cameras() if a.camera else cams)
+    plan_of = {(str(pl["plan"]), str(pl["billing"])): pl for pl in plans}
+    starts = {k: cycle_start(pl["resets"], pl["billing"]) for k, pl in plan_of.items() if pl["resets"]}
     windows = [1, 7, 30] if a.days is None else sorted({1, 7, a.days})
-    longest = max(windows)
     now = datetime.now().astimezone()
+    since = min([now - timedelta(days=max(windows))] + list(starts.values()))
+    cam_start = {}
+    for c in cams:
+        key = (str(c.get("planTier")), str(c.get("billingCycle") or "month"))
+        cam_start[str(c.get("cameraId"))] = starts.get(key)
     counts = {cid: {w: 0 for w in windows} for cid in names}
-    since = now - timedelta(days=longest)
+    cycle = {cid: 0 for cid in names}
     scanned = 0
     for page in cl.photos(",".join(names) if a.camera else None):
         scanned += len(page)
@@ -1659,6 +1680,9 @@ def cmd_usage(a):
             for w in windows:
                 if age_days <= w:
                     counts[cid][w] += 1
+            st = cam_start.get(cid)
+            if st is not None and up >= st.timestamp() * 1000:
+                cycle[cid] += 1
         print(f"\r  counted {scanned} photos", end="", flush=True, file=sys.stderr)
         known = [u for u in ups if u]
         if known and known[0] >= known[-1] and known[-1] < since.timestamp() * 1000:
@@ -1668,11 +1692,15 @@ def cmd_usage(a):
     for c in cams:
         cid = str(c.get("cameraId"))
         u = c.get("usage") if isinstance(c.get("usage"), dict) else {}
+        pl = plan_of.get((str(c.get("planTier")), str(c.get("billingCycle") or "month")))
+        allow = pl["allowance"] if pl and isinstance(pl["allowance"], int) else None
+        n = cycle[cid] if cam_start.get(cid) is not None else None
         rows.append({"camera": names[cid], "camera_id": cid, "plan": c.get("planTier"),
-                     "billing": c.get("billingCycle"), "reveal_photos": u.get("photos"),
-                     "reveal_stored_photos": u.get("storedPhotos"),
+                     "billing": c.get("billingCycle"),
+                     "uploaded_this_cycle": n,
+                     "pct_of_plan": round(n * 100 / allow, 1) if n is not None and allow else None,
+                     "reveal_photos": u.get("photos"), "reveal_stored_photos": u.get("storedPhotos"),
                      **{f"uploaded_last_{w}d": counts[cid][w] for w in windows}})
-    plans = plan_allowance(cl, cl.cameras() if a.camera else cams)
     if a.json:
         print(json.dumps({"plans": plans, "cameras": rows}, indent=2))
         return
@@ -1694,16 +1722,26 @@ def cmd_usage(a):
         print(line)
     if plans:
         print()
+
+    def cell(v, pct=False):
+        if v is None:
+            return "?"
+        return f"{v:.1f}%" if pct else f"{v:,}"
     head = "".join(f"{f'Last {w}d':>9}" for w in windows)
-    print(f"{'Camera':22} {'Plan':13} {'Billing':8} {'Reveal count':>12}{head}")
+    print(f"{'Camera':22} {'Plan':13} {'Billing':8} {'This cycle':>10} {'% of plan':>9}{head}")
     for r in rows:
         print(f"{r['camera'][:22]:22} {str(r['plan'] or '?'):13} {str(r['billing'] or '?'):8} "
-              f"{str(r['reveal_photos'] if r['reveal_photos'] is not None else '?'):>12}"
+              f"{cell(r['uploaded_this_cycle']):>10} {cell(r['pct_of_plan'], True):>9}"
               + "".join(f"{r[f'uploaded_last_{w}d']:>9}" for w in windows))
+    known = [r for r in rows if r["uploaded_this_cycle"] is not None]
+    tc = f"{sum(r['uploaded_this_cycle'] for r in known):,}" if known else ""
+    tp = sum(r["pct_of_plan"] for r in rows if r["pct_of_plan"] is not None)
     tot = "".join(f"{sum(r[f'uploaded_last_{w}d'] for r in rows):>9}" for w in windows)
-    print(f"{'All cameras':22} {'':13} {'':8} {'':>12}{tot}")
-    print("\n'Reveal count' is each camera's share of the plan usage above; 'Last Nd' columns are photos "
-          "uploaded in that many days, counted by this tool.")
+    print(f"{'All cameras':22} {'':13} {'':8} {tc:>10} {(f'{tp:.1f}%' if known else ''):>9}{tot}")
+    print("\n'This cycle' and 'Last Nd' are photos uploaded in that period, counted by this tool from the photos "
+          "still in your account (deleted photos still count against the plan, so the plan line above can be "
+          "higher). '% of plan' is that count as a share of the plan's allowance. Reveal's own per-camera "
+          "counter is in --json as reveal_photos.")
 
 
 # ============================================================== shared helpers
