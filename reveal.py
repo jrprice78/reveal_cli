@@ -20,7 +20,7 @@ Required Notice: Copyright 2026 jrprice78 (https://github.com/jrprice78/reveal_c
 """
 from __future__ import annotations
 
-__version__ = "0.3.2"
+__version__ = "0.3.3"
 
 import argparse
 import concurrent.futures as cf
@@ -1712,7 +1712,7 @@ def cmd_usage(a):
         if allow == "unlimited":
             line += f"{used if used is not None else '?'} photos used (unlimited)"
         elif used is not None and allow:
-            line += f"{used:,} of {allow:,} photos used ({used * 100 / allow:.0f}%)"
+            line += f"{used:,} of {allow:,} photos used ({used * 100 / allow:.1f}%)"
             if pl["extra"]:
                 line += f" - {pl['included']:,} included + {pl['extra']:,} extra"
         else:
@@ -1739,7 +1739,10 @@ def cmd_usage(a):
               + "".join(f"{r[f'uploaded_last_{w}d']:>9}" for w in windows))
     known = [r for r in rows if r["uploaded_this_cycle"] is not None]
     tc = f"{sum(r['uploaded_this_cycle'] for r in known):,}" if known else ""
-    tp = sum(r["pct_of_plan"] for r in rows if r["pct_of_plan"] is not None)
+    used_keys = {(str(r["plan"]), str(r["billing"] or "month")) for r in rows if r["pct_of_plan"] is not None}
+    allow_sum = sum(plan_of[k]["allowance"] for k in used_keys if isinstance(plan_of[k]["allowance"], int))
+    counted = sum(r["uploaded_this_cycle"] for r in rows if r["pct_of_plan"] is not None)
+    tp = counted * 100 / allow_sum if allow_sum else 0
     tot = "".join(f"{sum(r[f'uploaded_last_{w}d'] for r in rows):>9}" for w in windows)
     print(f"{'All cameras':22} {'':13} {'':8} {tc:>11} {(f'{tp:.1f}%' if known else ''):>9}{tot}")
     print("\n'Since MM-DD' counts photos uploaded since the plan last renewed; it and 'Last Nd' are photos uploaded in that period, counted by this tool from the photos "
