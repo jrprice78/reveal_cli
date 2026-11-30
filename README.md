@@ -326,7 +326,7 @@ reveal --client ios download --new --from 2026-11-23 --out ~/trailcam-photos
 
 ### Writing EXIF into photos
 
-With `--exif` (on `download`, `hd download` and `gallery download`), each JPEG gets the time it was taken (with your time-zone offset), "Tactacam" and the camera's hardware version as make and model, the camera's name as the description, and the camera's map pin as GPS coordinates. Photo apps then sort by the real capture time and can show photos on a map.
+With `--exif` (on `download`, `hd download` and `gallery download`), each JPEG gets the time it was taken (with your time-zone offset), "Tactacam" and the camera's hardware version as make and model, the camera's name as the description, and the camera's map pin as GPS coordinates. Photo apps then sort by the real capture time and can show photos on a map. HD originals carry extra camera data in a form the EXIF library can't write back; for those the tool converts or drops the unreadable parts (the maker note and the small preview image) and keeps the rest, including the camera's exposure settings.
 
 For photos you've already downloaded, `exif` adds the same data using the `manifest.csv` files in a folder:
 
@@ -335,6 +335,8 @@ reveal exif ~/trailcam-photos              # every pull, HD and gallery folder u
 reveal exif ~/trailcam-photos --no-gps     # leave out the map pin
 reveal exif ~/trailcam-photos --dry-run    # just count
 ```
+
+It rewrites every photo it finds, so running it again is safe.
 
 It changes the files in place; the pictures themselves are untouched.
 
