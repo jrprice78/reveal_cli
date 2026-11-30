@@ -197,7 +197,7 @@ North Ridge            intermediate  month          412      8.2%        2      
 ...
 ```
 
-The allowance is the plan's per-camera photos multiplied by the number of cameras on it (for example 500 × 10 = 5,000 on the intermediate plan), plus any extra from add-ons or overage protection, and it resets at the end of each billing cycle. Pro plans show as unlimited. "Since MM-DD" counts photos uploaded since the plan last renewed (the date shown); it and the "Last Nd" columns are photos the camera uploaded in that period, counted by the tool from the photos still in your account. "% of plan" is the cycle count as a share of the plan's whole allowance. Deleted photos still count against the plan, so the plan line can be higher than the cameras' total. Reveal's own per-camera counter (`usage.photos`, meaning undocumented) is in `--json` as `reveal_photos`.
+The allowance is the plan's per-camera photos multiplied by the number of cameras on it (for example 500 × 10 = 5,000 on the intermediate plan), plus any extra from add-ons or overage protection, and it resets at the end of each billing cycle. Pro plans show as unlimited. "Since MM-DD" counts photos uploaded since the plan last renewed (the date shown); it and the "Last Nd" columns are photos the camera uploaded in that period, counted by the tool from the photos still in your account. HD copies are left out, since they don't use the plan's allowance. "% of plan" is the cycle count as a share of the plan's whole allowance. Deleted photos still count against the plan, so the plan line can be higher than the cameras' total; otherwise the two should match. Reveal's own per-camera counter (`usage.photos`, meaning undocumented) is in `--json` as `reveal_photos`.
 
 | Option | What it does |
 |---|---|

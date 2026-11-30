@@ -20,7 +20,7 @@ Required Notice: Copyright 2026 jrprice78 (https://github.com/jrprice78/reveal_c
 """
 from __future__ import annotations
 
-__version__ = "0.3.1"
+__version__ = "0.3.2"
 
 import argparse
 import concurrent.futures as cf
@@ -1676,7 +1676,7 @@ def cmd_usage(a):
             up = uploaded_ms(p)
             ups.append(up)
             cid = str(p.get("cameraId"))
-            if up is None or cid not in counts:
+            if up is None or cid not in counts or str(p.get("photoType", "")).lower() == "hdphoto":
                 continue
             age_days = (now.timestamp() * 1000 - up) / 86400000
             for w in windows:
@@ -1743,8 +1743,8 @@ def cmd_usage(a):
     tot = "".join(f"{sum(r[f'uploaded_last_{w}d'] for r in rows):>9}" for w in windows)
     print(f"{'All cameras':22} {'':13} {'':8} {tc:>11} {(f'{tp:.1f}%' if known else ''):>9}{tot}")
     print("\n'Since MM-DD' counts photos uploaded since the plan last renewed; it and 'Last Nd' are photos uploaded in that period, counted by this tool from the photos "
-          "still in your account (deleted photos still count against the plan, so the plan line above can be "
-          "higher). '% of plan' is that count as a share of the plan's allowance. Reveal's own per-camera "
+          "still in your account. HD copies aren't counted, since they don't use the plan's allowance; photos "
+          "you've deleted still do, so the plan line can be higher. '% of plan' is that count as a share of the plan's allowance. Reveal's own per-camera "
           "counter is in --json as reveal_photos.")
 
 
