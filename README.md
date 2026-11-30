@@ -181,7 +181,7 @@ Values are as the camera reports them. Signal is the camera's own scale.
 
 ### `usage`
 
-Your plan's shared photo allowance, as the app's Account settings → Plan screen shows it, then how many photos each camera uploaded this billing cycle, its % of the plan, and its recent uploads.
+Your plan's shared photo allowance, as the app's Account settings → Plan screen shows it, then how many photos each camera uploaded since the plan last renewed, its % of the plan, and its recent uploads.
 
 ```bash
 reveal usage
@@ -192,12 +192,12 @@ reveal usage --json
 ```
 Intermediate plan (monthly, 10 camera(s)): 1,234 of 5,000 photos used (25%), resets 2026-12-15 (16 days)
 
-Camera                 Plan          Billing  This cycle % of plan  Last 1d  Last 7d Last 30d
-North Ridge            intermediate  month         412      8.2%        2       17       30
+Camera                 Plan          Billing  Since 11-17 % of plan  Last 1d  Last 7d Last 30d
+North Ridge            intermediate  month          412      8.2%        2       17       30
 ...
 ```
 
-The allowance is the plan's per-camera photos multiplied by the number of cameras on it (for example 500 × 10 = 5,000 on the intermediate plan), plus any extra from add-ons or overage protection, and it resets at the end of each billing cycle. Pro plans show as unlimited. "This cycle" and the "Last Nd" columns are photos the camera uploaded in that period, counted by the tool from the photos still in your account. "% of plan" is the cycle count as a share of the plan's whole allowance. Deleted photos still count against the plan, so the plan line can be higher than the cameras' total. Reveal's own per-camera counter (`usage.photos`, meaning undocumented) is in `--json` as `reveal_photos`.
+The allowance is the plan's per-camera photos multiplied by the number of cameras on it (for example 500 × 10 = 5,000 on the intermediate plan), plus any extra from add-ons or overage protection, and it resets at the end of each billing cycle. Pro plans show as unlimited. "Since MM-DD" counts photos uploaded since the plan last renewed (the date shown); it and the "Last Nd" columns are photos the camera uploaded in that period, counted by the tool from the photos still in your account. "% of plan" is the cycle count as a share of the plan's whole allowance. Deleted photos still count against the plan, so the plan line can be higher than the cameras' total. Reveal's own per-camera counter (`usage.photos`, meaning undocumented) is in `--json` as `reveal_photos`.
 
 | Option | What it does |
 |---|---|

@@ -195,7 +195,7 @@ def test_usage_plan_line(api, run):
     code, out = run("usage")
     assert code == 0 and "Intermediate plan (monthly, 2 camera(s)): 1,234 of 1,000 photos used" in out
     assert "resets" in out and "someone@example.com" not in out
-    assert "% of plan" in out and "This cycle" in out
+    assert "% of plan" in out and "Since " in out
     row = next(l for l in out.splitlines() if l.startswith("North Ridge"))
     assert row.split()[5].endswith("%")
 

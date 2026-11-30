@@ -1657,6 +1657,8 @@ def cmd_usage(a):
     plans = plan_allowance(cl, cl.cameras() if a.camera else cams)
     plan_of = {(str(pl["plan"]), str(pl["billing"])): pl for pl in plans}
     starts = {k: cycle_start(pl["resets"], pl["billing"]) for k, pl in plan_of.items() if pl["resets"]}
+    for k, pl in plan_of.items():
+        pl["renewed"] = starts[k].isoformat() if k in starts else None
     windows = [1, 7, 30] if a.days is None else sorted({1, 7, a.days})
     now = datetime.now().astimezone()
     since = min([now - timedelta(days=max(windows))] + list(starts.values()))
@@ -1728,17 +1730,19 @@ def cmd_usage(a):
             return "?"
         return f"{v:.1f}%" if pct else f"{v:,}"
     head = "".join(f"{f'Last {w}d':>9}" for w in windows)
-    print(f"{'Camera':22} {'Plan':13} {'Billing':8} {'This cycle':>10} {'% of plan':>9}{head}")
+    firsts = sorted(set(starts.values()))
+    since_lbl = f"Since {firsts[0]:%m-%d}" if len(firsts) == 1 else "Since renew"
+    print(f"{'Camera':22} {'Plan':13} {'Billing':8} {since_lbl:>11} {'% of plan':>9}{head}")
     for r in rows:
         print(f"{r['camera'][:22]:22} {str(r['plan'] or '?'):13} {str(r['billing'] or '?'):8} "
-              f"{cell(r['uploaded_this_cycle']):>10} {cell(r['pct_of_plan'], True):>9}"
+              f"{cell(r['uploaded_this_cycle']):>11} {cell(r['pct_of_plan'], True):>9}"
               + "".join(f"{r[f'uploaded_last_{w}d']:>9}" for w in windows))
     known = [r for r in rows if r["uploaded_this_cycle"] is not None]
     tc = f"{sum(r['uploaded_this_cycle'] for r in known):,}" if known else ""
     tp = sum(r["pct_of_plan"] for r in rows if r["pct_of_plan"] is not None)
     tot = "".join(f"{sum(r[f'uploaded_last_{w}d'] for r in rows):>9}" for w in windows)
-    print(f"{'All cameras':22} {'':13} {'':8} {tc:>10} {(f'{tp:.1f}%' if known else ''):>9}{tot}")
-    print("\n'This cycle' and 'Last Nd' are photos uploaded in that period, counted by this tool from the photos "
+    print(f"{'All cameras':22} {'':13} {'':8} {tc:>11} {(f'{tp:.1f}%' if known else ''):>9}{tot}")
+    print("\n'Since MM-DD' counts photos uploaded since the plan last renewed; it and 'Last Nd' are photos uploaded in that period, counted by this tool from the photos "
           "still in your account (deleted photos still count against the plan, so the plan line above can be "
           "higher). '% of plan' is that count as a share of the plan's allowance. Reveal's own per-camera "
           "counter is in --json as reveal_photos.")
