@@ -13,6 +13,8 @@ An unofficial, source-available command-line tool for **Tactacam Reveal** cellul
 
 ---
 
+A printable version of this guide is in [docs/Reveal-CLI-User-Manual.pdf](docs/Reveal-CLI-User-Manual.pdf). It's built from this README with `tools/build_manual.py`, so the two always match.
+
 ## Contents
 
 1. [Requirements and setup](#1-requirements-and-setup)
