@@ -51,6 +51,7 @@ reveal --help
 
 # later, to update
 pipx upgrade reveal-cli
+reveal --version
 ```
 
 The examples below use `reveal ...`. If you run the script directly instead, use `python reveal.py ...`.
@@ -89,6 +90,7 @@ reveal [--client ios] <command> [options]
 | `--client web` | Identify as the web portal (the default). |
 | `--ua STRING` | Override the iPhone app identifier. Only needed if the server starts rejecting the built-in one (captured from Reveal 5.12.1). Also settable with the `REVEAL_MOBILE_UA` environment variable. |
 | `--no-config` | Ignore your config file for this run (see section 13). |
+| `--version` | Show the installed version and exit. |
 | `-h`, `--help` | Help for any command, e.g. `reveal hd request --help`. |
 
 ### Picking cameras
