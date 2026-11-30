@@ -20,7 +20,7 @@ Required Notice: Copyright 2026 jrprice78 (https://github.com/jrprice78/reveal_c
 """
 from __future__ import annotations
 
-__version__ = "0.2.1"
+__version__ = "0.3.0"
 
 import argparse
 import concurrent.futures as cf
@@ -345,9 +345,33 @@ def safe(s: str) -> str:
     return re.sub(r"[^\w.\-() ]+", "_", s).strip() or "unnamed"
 
 
+DATE_HELP = "YYYY-MM-DD, today, yesterday, or days/weeks ago like 7d or 2w"
+
+
 def local_day(s: str, end: bool = False) -> datetime:
-    d = datetime.strptime(s, "%Y-%m-%d").astimezone()  # local timezone
-    return d + timedelta(days=1) if end else d
+    """Start of a day in local time (or the start of the next day when end=True).
+    Accepts YYYY-MM-DD, 'today', 'yesterday', and relative days/weeks: 7d, 2w, '3 days'."""
+    from datetime import date
+    v = str(s).strip().lower()
+    today = date.today()
+    m = re.fullmatch(r"(\d+)\s*(d|day|days|w|wk|week|weeks)(\s*ago)?", v)
+    if v == "today":
+        day = today
+    elif v == "yesterday":
+        day = today - timedelta(days=1)
+    elif v in ("last-week", "lastweek", "last week"):
+        day = today - timedelta(days=7)
+    elif m:
+        n = int(m.group(1))
+        day = today - timedelta(days=n * (7 if m.group(2).startswith("w") else 1))
+    else:
+        try:
+            day = datetime.strptime(v.replace("/", "-"), "%Y-%m-%d").date()
+        except ValueError:
+            sys.exit(f"Can't read the date '{s}'. Use {DATE_HELP}.")
+    if end:
+        day = day + timedelta(days=1)
+    return datetime(day.year, day.month, day.day).astimezone()
 
 
 # ------------------------------------------------------------- commands ----
@@ -503,6 +527,56 @@ def cmd_settings_export(a):
         print(f"Saved {a.out}")
     else:
         print(text, end="")
+
+
+def cmd_settings_compare(a):
+    """Show which settings differ between cameras."""
+    cl = Client()
+    Client.client = "ios"
+    cams = resolve_cameras(cl, a.camera)
+    if len(cams) < 2:
+        sys.exit("Pick at least two cameras (or leave out --camera to compare all).")
+    order, grid, names = [], {}, []
+    for c in cams:
+        cid = str(c.get("cameraId"))
+        items = c.get("settings") if isinstance(c.get("settings"), list) else None
+        cam = c
+        if items is None:
+            cam, items = get_settings(cl, cid)
+        name = cam_name(cam) or cam_name(c)
+        names.append(name)
+        for it in items:
+            opt = it.get("option")
+            if not opt or opt == "Reserved settings":
+                continue
+            if opt not in grid:
+                order.append(opt)
+                grid[opt] = {}
+            grid[opt][name] = _display(it)
+    differ = [o for o in order if len({grid[o].get(n, "(n/a)") for n in names}) > 1]
+    same = [o for o in order if o not in differ]
+    if a.csv:
+        with open(Path(a.csv).expanduser(), "w", newline="", encoding="utf-8") as f:
+            w = csv.writer(f)
+            w.writerow(["setting"] + names)
+            for o in order:
+                w.writerow([o] + [grid[o].get(n, "") for n in names])
+        print(f"Wrote all {len(order)} settings x {len(names)} cameras to {a.csv}")
+    if not differ:
+        print(f"All {len(names)} cameras have the same values for all {len(order)} settings.")
+    for o in differ:
+        print(f"\n{o}")
+        groups: dict[str, list[str]] = {}
+        for n in names:
+            groups.setdefault(grid[o].get(n, "(not on this camera)"), []).append(n)
+        for val, who in sorted(groups.items(), key=lambda kv: -len(kv[1])):
+            print(f"  {val:18} {', '.join(who)}")
+    if a.all and same:
+        print("\nSame on every camera:")
+        for o in same:
+            print(f"  {o:22} {grid[o].get(names[0], '')}")
+    elif same and differ:
+        print(f"\n{len(same)} other setting(s) are the same on every camera (show them with --all).")
 
 
 def cmd_settings_set(a):
@@ -708,22 +782,54 @@ def cmd_delete(a):
     log_dir = Path(a.only_downloaded).expanduser() if a.only_downloaded else Path.cwd()
     log = log_dir / "reveal-deleted.log"
     ok = fail = 0
-    with open(log, "a", encoding="utf-8") as lf:
-        for i, (pid, p, t) in enumerate(targets, 1):
+
+    def one_by_one(batch, lf):
+        nonlocal ok, fail
+        for pid, p, t in batch:
             try:
                 res = cl.request("DELETE", f"photos/{requests.utils.quote(pid, safe='')}")
                 good = not isinstance(res, dict) or res.get("messageCode", "Success") in ("Success", None) \
                     or res.get("status") in (200, 204)
             except requests.HTTPError as e:
                 good, res = False, {"error": e.response.status_code}
-            if good:
-                ok += 1
-                lf.write(f"{datetime.now().astimezone().isoformat()}\tdeleted\t{pid}\t{t.astimezone().isoformat()}"
-                         f"\t{names.get(str(p.get('cameraId')), '')}\n")
+            log_line(lf, pid, p, t, good, res)
+
+    def log_line(lf, pid, p, t, good, res=None):
+        nonlocal ok, fail
+        now = datetime.now().astimezone().isoformat()
+        if good:
+            ok += 1
+            lf.write(f"{now}\tdeleted\t{pid}\t{t.astimezone().isoformat()}\t{names.get(str(p.get('cameraId')), '')}\n")
+        else:
+            fail += 1
+            lf.write(f"{now}\tFAILED\t{pid}\t{json.dumps(res)[:200]}\n")
+
+    with open(log, "a", encoding="utf-8") as lf:
+        # Reveal's batch delete (DELETE photos/batchDelete {"photoIds": [...]}) takes many photos
+        # per request. If a batch is refused, fall back to deleting that batch one photo at a time.
+        batch_ok = not a.one_at_a_time
+        for i in range(0, len(targets), HD_BATCH):
+            batch = targets[i:i + HD_BATCH]
+            if batch_ok:
+                try:
+                    res = cl.request("DELETE", "photos/batchDelete", body={"photoIds": [pid for pid, _, _ in batch]})
+                    r = res if isinstance(res, dict) else {}
+                    inner = r.get("response") if isinstance(r.get("response"), dict) else {}
+                    good = r.get("success", inner.get("success", True)) is not False and \
+                        r.get("messageCode", "Success") in ("Success", None)
+                except requests.HTTPError as e:
+                    good, res = False, {"error": e.response.status_code}
+                if good:
+                    for pid, p, t in batch:
+                        log_line(lf, pid, p, t, True)
+                else:
+                    batch_ok = False  # don't retry batches; finish one at a time
+                    print(f"\n  Batch delete not accepted ({json.dumps(res)[:120]}); deleting one at a time.")
+                    one_by_one(batch, lf)
             else:
-                fail += 1
-                lf.write(f"{datetime.now().astimezone().isoformat()}\tFAILED\t{pid}\t{json.dumps(res)[:200]}\n")
-            print(f"\r  {i}/{len(targets)}  deleted {ok}  failed {fail}", end="", flush=True)
+                one_by_one(batch, lf)
+            print(f"\r  {min(i + HD_BATCH, len(targets))}/{len(targets)}  deleted {ok}  failed {fail}",
+                  end="", flush=True)
     print(f"\nDone. Log: {log}")
     if fail:
         sys.exit(2)
@@ -1493,6 +1599,60 @@ def cmd_download(a):
         print("Some downloads failed; they'll be retried on the next --new run "
               "(or re-run with --resume to retry now).")
         sys.exit(2)
+
+
+# ------------------------------------------------------------------- usage ----
+def cmd_usage(a):
+    """Plan tier and Reveal's usage counters per camera, plus photo counts the tool works out itself."""
+    cl = Client()
+    Client.client = "ios"
+    cams = resolve_cameras(cl, a.camera)
+    names = {str(c.get("cameraId")): cam_name(c) for c in cams}
+    windows = [1, 7, 30] if a.days is None else sorted({1, 7, a.days})
+    longest = max(windows)
+    now = datetime.now().astimezone()
+    counts = {cid: {w: 0 for w in windows} for cid in names}
+    since = now - timedelta(days=longest)
+    scanned = 0
+    for page in cl.photos(",".join(names) if a.camera else None):
+        scanned += len(page)
+        ups = []
+        for p in page:
+            up = uploaded_ms(p)
+            ups.append(up)
+            cid = str(p.get("cameraId"))
+            if up is None or cid not in counts:
+                continue
+            age_days = (now.timestamp() * 1000 - up) / 86400000
+            for w in windows:
+                if age_days <= w:
+                    counts[cid][w] += 1
+        print(f"\r  counted {scanned} photos", end="", flush=True, file=sys.stderr)
+        known = [u for u in ups if u]
+        if known and known[0] >= known[-1] and known[-1] < since.timestamp() * 1000:
+            break
+    print(file=sys.stderr)
+    rows = []
+    for c in cams:
+        cid = str(c.get("cameraId"))
+        u = c.get("usage") if isinstance(c.get("usage"), dict) else {}
+        rows.append({"camera": names[cid], "camera_id": cid, "plan": c.get("planTier"),
+                     "billing": c.get("billingCycle"), "reveal_photos": u.get("photos"),
+                     "reveal_stored_photos": u.get("storedPhotos"),
+                     **{f"uploaded_last_{w}d": counts[cid][w] for w in windows}})
+    if a.json:
+        print(json.dumps(rows, indent=2))
+        return
+    head = "".join(f"{f'Last {w}d':>9}" for w in windows)
+    print(f"{'Camera':22} {'Plan':13} {'Billing':8} {'Reveal count':>12}{head}")
+    for r in rows:
+        print(f"{r['camera'][:22]:22} {str(r['plan'] or '?'):13} {str(r['billing'] or '?'):8} "
+              f"{str(r['reveal_photos'] if r['reveal_photos'] is not None else '?'):>12}"
+              + "".join(f"{r[f'uploaded_last_{w}d']:>9}" for w in windows))
+    tot = "".join(f"{sum(r[f'uploaded_last_{w}d'] for r in rows):>9}" for w in windows)
+    print(f"{'All cameras':22} {'':13} {'':8} {'':>12}{tot}")
+    print("\\n'Reveal count' is Reveal's own usage counter for the camera; 'Last Nd' columns are photos "
+          "uploaded in that many days, counted by this tool.")
 
 
 # ============================================================== shared helpers
@@ -2308,8 +2468,8 @@ def main(argv=None):
     sub = ap.add_subparsers(dest="cmd", required=True)
 
     def selectors(q, ids=True, tags=True):
-        q.add_argument("--from", dest="date_from", metavar="YYYY-MM-DD", help="taken on or after this day")
-        q.add_argument("--to", dest="date_to", metavar="YYYY-MM-DD", help="taken on or before this day")
+        q.add_argument("--from", dest="date_from", metavar="DATE", help="taken on or after this day")
+        q.add_argument("--to", dest="date_to", metavar="DATE", help="taken on or before this day")
         q.add_argument("--camera", action="append", metavar="ID or NAME", help="limit to cameras (repeatable)")
         if ids:
             q.add_argument("--photo-id", action="append", metavar="ID",
@@ -2332,8 +2492,8 @@ def main(argv=None):
     p.set_defaults(fn=cmd_cameras)
 
     p = sub.add_parser("download", help="download photos (all, or a date range)")
-    p.add_argument("--from", dest="date_from", metavar="YYYY-MM-DD", help="inclusive; default: no limit (all photos)")
-    p.add_argument("--to", dest="date_to", metavar="YYYY-MM-DD", help="inclusive; default today")
+    p.add_argument("--from", dest="date_from", metavar="DATE", help="inclusive; default: no limit (all photos)")
+    p.add_argument("--to", dest="date_to", metavar="DATE", help="inclusive; default today")
     p.add_argument("--camera", action="append", metavar="ID", help="limit to camera id (repeatable)")
     p.add_argument("--out", default="reveal-photos",
                    help="base folder; each pull goes in a <date-time> subfolder (default ./reveal-photos)")
@@ -2370,8 +2530,8 @@ def main(argv=None):
     p.set_defaults(fn=cmd_snap)
 
     p = sub.add_parser("delete", help="delete photos from the Reveal cloud (preview unless --yes-delete)")
-    p.add_argument("--from", dest="date_from", metavar="YYYY-MM-DD", help="photos taken on or after this day")
-    p.add_argument("--to", dest="date_to", metavar="YYYY-MM-DD", help="photos taken on or before this day")
+    p.add_argument("--from", dest="date_from", metavar="DATE", help="photos taken on or after this day")
+    p.add_argument("--to", dest="date_to", metavar="DATE", help="photos taken on or before this day")
     p.add_argument("--older-than", type=int, metavar="DAYS", help="photos taken more than DAYS days ago")
     p.add_argument("--camera", action="append", metavar="ID or NAME", help="limit to cameras (repeatable)")
     p.add_argument("--only-downloaded", metavar="FOLDER",
@@ -2380,6 +2540,8 @@ def main(argv=None):
     p.add_argument("--report", nargs="?", const="", metavar="CSV",
                    help="write the full list of photos to a CSV (default name: reveal-delete-preview_<time>.csv)")
     p.add_argument("--yes-delete", action="store_true", help="actually delete (otherwise preview only)")
+    p.add_argument("--one-at-a-time", action="store_true",
+                   help="delete with one request per photo instead of batches of 25 (slower)")
     p.add_argument("--confirm-count", type=int, metavar="N",
                    help="for unattended runs: delete only if exactly N photos match (skips typing)")
     p.set_defaults(fn=cmd_delete)
@@ -2389,8 +2551,8 @@ def main(argv=None):
     for nm, fn, hlp in (("request", cmd_hd_request, "ask cameras to upload HD originals"),
                         ("download", cmd_hd_download, "download HD photos that have arrived")):
         q = hsub.add_parser(nm, help=hlp)
-        q.add_argument("--from", dest="date_from", metavar="YYYY-MM-DD", help="photos taken on or after this day")
-        q.add_argument("--to", dest="date_to", metavar="YYYY-MM-DD", help="photos taken on or before this day")
+        q.add_argument("--from", dest="date_from", metavar="DATE", help="photos taken on or after this day")
+        q.add_argument("--to", dest="date_to", metavar="DATE", help="photos taken on or before this day")
         q.add_argument("--camera", action="append", metavar="ID or NAME", help="limit to cameras (repeatable)")
         q.add_argument("--photo-id", action="append", metavar="ID",
                        help="a photo: the full photo ID from manifest.csv, or the camera file number "
@@ -2419,6 +2581,12 @@ def main(argv=None):
     p.add_argument("--json", action="store_true", help="machine-readable output")
     p.add_argument("--fail-on-warn", action="store_true", help="exit with code 4 if there are warnings")
     p.set_defaults(fn=cmd_status)
+
+    p = sub.add_parser("usage", help="plan tier, Reveal's usage counter and recent uploads per camera")
+    p.add_argument("--camera", action="append", metavar="ID or NAME", help="camera (repeatable); default all")
+    p.add_argument("--days", type=int, metavar="N", help="also count uploads in the last N days (default 1, 7, 30)")
+    p.add_argument("--json", action="store_true", help="machine-readable output")
+    p.set_defaults(fn=cmd_usage)
 
     p = sub.add_parser("export", help="export photo details and weather to CSV or JSON (no downloading)")
     selectors(p, ids=False)
@@ -2543,6 +2711,11 @@ def main(argv=None):
     q.add_argument("--force", action="store_true", help="allow changes that can stop photos (FTP/Motion/SD Loop OFF)")
     q.add_argument("-y", "--yes", action="store_true")
     q.set_defaults(fn=cmd_settings_set)
+    q = ssub.add_parser("compare", help="show which settings differ between cameras")
+    q.add_argument("--camera", action="append", metavar="ID or NAME", help="cameras to compare (repeatable); default all")
+    q.add_argument("--all", action="store_true", help="also list the settings that are the same everywhere")
+    q.add_argument("--csv", metavar="FILE", help="also write every setting for every camera to a CSV")
+    q.set_defaults(fn=cmd_settings_compare)
     q = ssub.add_parser("export", help="save a camera's settings to an editable file")
     q.add_argument("--camera", required=True, metavar="ID or NAME")
     q.add_argument("--out", metavar="PATH", help="file to write (default: print)")
