@@ -270,3 +270,12 @@ def test_usage_skips_hd_copies(api, run):
     after = nr_cycle()
     assert after["uploaded_this_cycle"] == before["uploaded_this_cycle"]
     assert after["uploaded_last_1d"] == before["uploaded_last_1d"]
+
+
+def test_usage_total_pct_from_total(api, run):
+    code, out = run("usage", "--json")
+    data, _ = json.JSONDecoder().raw_decode(out[out.index("{"):])
+    total = sum(r["uploaded_this_cycle"] for r in data["cameras"])
+    code, out = run("usage")
+    line = next(l for l in out.splitlines() if l.startswith("All cameras"))
+    assert f"{total * 100 / 1000:.1f}%" in line
