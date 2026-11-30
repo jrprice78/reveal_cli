@@ -256,3 +256,17 @@ def test_config_defaults(api, run, tmp_path):
     assert code == 0 and (tmp_path / "cfg").exists()
     code, out = run("--no-config", "download", "--from", "2026-11-28", "--limit", "1", "--out", str(tmp_path / "x"))
     assert code == 0 and (tmp_path / "x").exists()
+
+
+def test_usage_skips_hd_copies(api, run):
+    def nr_cycle():
+        code, out = run("usage", "--json")
+        data, _ = json.JSONDecoder().raw_decode(out[out.index("{"):])
+        return next(r for r in data["cameras"] if r["camera"] == "North Ridge")
+    before = nr_cycle()
+    src = max((p for p in api.photos.values() if p["cameraId"] == NR), key=lambda p: p["createdTimestamp"])
+    api.photos["hd-" + src["photoId"]] = dict(src, photoId="hd-" + src["photoId"], photoType="hdPhoto",
+                                              createdTimestamp=src["createdTimestamp"] + 60000)
+    after = nr_cycle()
+    assert after["uploaded_this_cycle"] == before["uploaded_this_cycle"]
+    assert after["uploaded_last_1d"] == before["uploaded_last_1d"]
