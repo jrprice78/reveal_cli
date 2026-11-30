@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "reveal-cli"
-version = "0.2.0"
+dynamic = ["version"]
 description = "Unofficial command-line tool for Tactacam Reveal cellular trail cameras"
 readme = "README.md"
 license = { file = "LICENSE.md" }
@@ -32,3 +32,6 @@ reveal = "reveal:main"
 
 [tool.setuptools]
 py-modules = ["reveal"]
+
+[tool.setuptools.dynamic]
+version = { attr = "reveal.__version__" }

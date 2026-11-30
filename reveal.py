@@ -20,6 +20,8 @@ Required Notice: Copyright 2026 jrprice78 (https://github.com/jrprice78/reveal_c
 """
 from __future__ import annotations
 
+__version__ = "0.2.1"
+
 import argparse
 import concurrent.futures as cf
 import csv
@@ -2300,6 +2302,8 @@ def main(argv=None):
     ap.add_argument("--client", choices=["web", "ios"], default=None,
                     help="identify as the web portal (default) or the iOS app")
     ap.add_argument("--no-config", action="store_true", help=f"ignore the config file ({CONFIG_FILE})")
+    ap.add_argument("--version", action="version", version=f"reveal {__version__}",
+                    help="show the version and exit")
     ap.add_argument("--ua", help=f"mobile user-agent string for --client ios (default {MOBILE_UA})")
     sub = ap.add_subparsers(dest="cmd", required=True)
 
