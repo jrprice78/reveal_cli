@@ -6,10 +6,11 @@ Contributions are welcome: bug fixes, support for new camera models or API chang
 
 1. **Fork** this repository and create a branch for your change.
 2. Make your change. Keep `reveal.py` a single file with no dependencies beyond `requirements.txt`.
-3. Test it against your own Reveal account. Use `--dry-run`, previews and `--limit 1` before anything that changes cameras or deletes photos.
-4. **Open a pull request** against `main` describing what changed and how you tested it.
+3. Run the test suite: `pip install ".[test]"` then `pytest`. It uses a fake Reveal API (`tests/fake_reveal.py`), so it needs no account. Add or update tests for what you change.
+4. Test it against your own Reveal account too. Use `--dry-run`, previews and `--limit 1` before anything that changes cameras or deletes photos.
+5. **Open a pull request** against `main` describing what changed and how you tested it.
 
-All pull requests are reviewed, and every merge into `main` requires approval from the maintainer (@jrprice78). Direct pushes to `main` are blocked.
+Every pull request runs the tests automatically on GitHub. All pull requests are reviewed, and every merge into `main` requires approval from the maintainer (@jrprice78). Direct pushes to `main` are blocked.
 
 ## Please don't commit
 

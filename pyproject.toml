@@ -35,3 +35,9 @@ py-modules = ["reveal"]
 
 [tool.setuptools.dynamic]
 version = { attr = "reveal.__version__" }
+
+[project.optional-dependencies]
+test = ["pytest>=7"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

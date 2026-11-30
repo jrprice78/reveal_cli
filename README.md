@@ -1,6 +1,6 @@
 # reveal_cli
 
-An unofficial, source-available command-line tool for **Tactacam Reveal** cellular trail cameras. Bulk-download photos and videos by date range or incrementally, request HD originals, check every camera's battery and signal, tag photos and fill galleries, export photo and weather data, write EXIF into your photos, change camera settings across many cameras at once, set map pins, and clean up old photos, all from one Python script.
+An unofficial, source-available command-line tool for **Tactacam Reveal** cellular trail cameras. Bulk-download photos and videos by date range or incrementally, request HD originals, check every camera's battery, signal and recent activity, compare settings across cameras, tag photos and fill galleries, export photo and weather data, write EXIF into your photos, change camera settings across many cameras at once, set map pins, and clean up old photos, all from one Python script.
 
 > [!WARNING]
 > **Disclaimer: unofficial, unaffiliated, use at your own risk.**
@@ -102,7 +102,12 @@ Camera IDs and names come from the `cameras` command. Most commands take `--came
 
 ### Dates and photo IDs
 
-Dates are `YYYY-MM-DD`, whole days in your computer's local time. `--from` and `--to` include the day you give, and refer to when a photo was **taken**.
+Dates are whole days in your computer's local time. Write them as `YYYY-MM-DD` (`2026-11-20`), `today`, `yesterday`, or a number of days or weeks ago: `7d`, `2w`, `3 days`. `--from` and `--to` include the day you give, and refer to when a photo was **taken**.
+
+```bash
+reveal download --from 7d                     # the last week
+reveal export --from 2w --to yesterday --out recent.csv
+```
 
 Each camera numbers its own photos (W1000308, W1000309, ...), so the same number appears on many cameras. The **full photo ID**, such as `860000000000001-100-2-11252026105648-W1000308.JPG`, is unique and is what `manifest.csv` records.
 
@@ -173,6 +178,34 @@ Creek Crossing              12%      1      97%  2026-11-28 00:28 (40h)   ?     
 | `--fail-on-warn` | Exit with code 4 if there are any warnings. |
 
 Values are as the camera reports them. Signal is the camera's own scale.
+
+### `usage`
+
+Your plan's shared photo allowance, as the app's Account settings → Plan screen shows it, then each camera's share and how many photos it uploaded recently.
+
+```bash
+reveal usage
+reveal usage --days 14 --camera "North Ridge"
+reveal usage --json
+```
+
+```
+Intermediate plan (monthly, 10 camera(s)): 1,234 of 5,000 photos used (25%), resets 2026-12-15 (16 days)
+
+Camera                 Plan          Billing  Reveal count  Last 1d  Last 7d Last 30d
+North Ridge            intermediate  month              20        2       17       30
+...
+```
+
+The allowance is the plan's per-camera photos multiplied by the number of cameras on it (for example 500 × 10 = 5,000 on the intermediate plan), plus any extra from add-ons or overage protection, and it resets at the end of each billing cycle. Pro plans show as unlimited. "Reveal count" is each camera's share of the plan usage; the "Last Nd" columns are photos the camera uploaded in that many days, counted by the tool.
+
+| Option | What it does |
+|---|---|
+| `--camera ID or NAME` | Cameras to list (repeatable). The plan line always covers the whole plan. Default: all. |
+| `--days N` | Also count uploads in the last N days. |
+| `--json` | Machine-readable output, with `plans` and `cameras` sections. |
+
+Only the plan fields are read from your account record, which also holds personal details.
 
 ### `rename`
 
@@ -531,6 +564,32 @@ reveal settings set --file profile.txt --all
 
 It lists every planned change for every camera and asks once. Cameras that already have a value are skipped. If a value isn't valid on any camera, nothing is sent and the valid choices are shown. Time-based settings take `OFF` or a value in the same format as the current one, e.g. `"Delay=00:01:00"`, `"Work Timer=05:30-18:00"`, `"Send Time1=18:30"`.
 
+### `settings compare`
+
+Shows only the settings that differ between cameras, grouped by value, so an odd one out stands out.
+
+```bash
+reveal --client ios settings compare
+reveal --client ios settings compare --camera "North Ridge" --camera "Creek Crossing"
+reveal --client ios settings compare --all --csv settings-grid.csv
+```
+
+```
+Night Mode
+  Balance            North Ridge, Pine Edge, Creek Crossing
+  Max.Range          Hilltop
+
+Settings Check
+  Daily              North Ridge, Pine Edge, Hilltop
+  Hybrid             Creek Crossing
+```
+
+| Option | What it does |
+|---|---|
+| `--camera ID or NAME` | Cameras to compare (repeatable). Default: all. |
+| `--all` | Also list the settings that are the same everywhere. |
+| `--csv FILE` | Also write every setting for every camera to a spreadsheet (one column per camera). |
+
 ### `settings export`
 
 Saves one camera's settings as an editable file, with the allowed values after each line, to use as a template for other cameras.
@@ -657,6 +716,9 @@ reveal delete --older-than 30 --only-downloaded ~/trailcam-photos --yes-delete
 | `--limit N` | At most N photos. Use 1 for a first test. |
 | `--yes-delete` | Actually delete. You then type the exact number of photos to confirm. |
 | `--confirm-count N` | For unattended runs: delete only if exactly N photos match, instead of typing the number. |
+| `--one-at-a-time` | Send one delete request per photo instead of batches (slower; normally not needed). |
+
+Photos are deleted in batches of 25 per request, which is much faster for large clean-ups. If Reveal ever refuses a batch, the rest are deleted one at a time automatically.
 
 #### Safety rules
 
@@ -796,6 +858,7 @@ With pipx and a config file (section 13) this shrinks to `/path/to/reveal downlo
 | `EXIF writing needs the 'piexif' package` | Install it: `pip install piexif` (pipx installs it for you). |
 | `Tag '…' not found` / `Gallery '…' not found` | Run `reveal tags` or `reveal gallery list` for the exact names. |
 | A video shows "(not ready)" | The clip hasn't finished uploading; `video download` picks it up on a later run. |
+| `Can't read the date '…'` | Use `YYYY-MM-DD`, `today`, `yesterday`, `7d` or `2w`. |
 | A config setting seems ignored | Run `reveal config show`; command-line options win over the file, and `--no-config` skips it. |
 | API error 401 or 403 | Sign in again. If it persists with `--client ios`, the app's identifier may have changed; try `--client web` or `--ua`. |
 
@@ -803,7 +866,7 @@ With pipx and a config file (section 13) this shrinks to `/path/to/reveal downlo
 
 ## Contributing
 
-Pull requests are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md). Every change to `main` goes through a pull request and needs the maintainer's approval.
+Pull requests are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md). The test suite uses a fake Reveal API, so it runs without an account: `pip install ".[test]"` then `pytest`. GitHub runs it on every pull request. Every change to `main` goes through a pull request and needs the maintainer's approval.
 
 ## License
 
