@@ -163,9 +163,9 @@ reveal status --json --fail-on-warn        # for scripts: exit code 4 if anythin
 ```
 
 ```
-Camera                  Battery Signal  SD used  Last check-in            Firmware
-North Ridge                 85%      3      90%  2026-11-29 13:28 (3h)    2.3.17   ! SD card 90% full
-Creek Crossing              12%      1      97%  2026-11-28 00:28 (40h)   ?        ! battery 12%; SD card 97% full; no check-in for 40 h
+Camera                  Battery Signal             SD used  Last check-in            Firmware
+North Ridge                 85%  75% Strong            90%  2026-11-29 13:28 (3h)    2.3.17   ! SD card 90% full
+Creek Crossing              12%  25% Weak              97%  2026-11-28 00:28 (40h)   ?        ! battery 12%; SD card 97% full; no check-in for 40 h
 ```
 
 | Option | What it does |
@@ -177,7 +177,7 @@ Creek Crossing              12%      1      97%  2026-11-28 00:28 (40h)   ?     
 | `--json` | Machine-readable output. |
 | `--fail-on-warn` | Exit with code 4 if there are any warnings. |
 
-Values are as the camera reports them. Signal is the camera's own scale.
+Battery and SD card values are as the camera reports them. Signal is shown the way the web portal shows it: Reveal 2.0 and newer cameras report 0-4 (0-1 Weak, 2 Moderate, 3 Strong, 4 Very strong), and first-generation (R1) cameras report 1-5 (4-5 Very strong). The % is the value as a share of the model's top value. `--json` also has the raw `signal` number.
 
 ### `usage`
 

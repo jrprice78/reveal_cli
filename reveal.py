@@ -20,7 +20,7 @@ Required Notice: Copyright 2026 jrprice78 (https://github.com/jrprice78/reveal_c
 """
 from __future__ import annotations
 
-__version__ = "0.3.3"
+__version__ = "0.3.4"
 
 import argparse
 import concurrent.futures as cf
@@ -2275,6 +2275,7 @@ def cmd_status(a):
                "temperature": st.get("temperature"), "power_source": st.get("voltagesource"),
                "firmware": cam.get("firmwareVersion") or st.get("firmwareVersion"),
                "hardware": cam.get("hardwareVersion"), "warnings": []}
+        row["signal_percent"], row["signal_label"] = signal_info(row["signal"], row["hardware"])
         try:
             if batt is not None and float(batt) < a.battery_warn:
                 row["warnings"].append(f"battery {batt}%")
@@ -2289,17 +2290,36 @@ def cmd_status(a):
     if a.json:
         print(json.dumps(rows, indent=2))
     else:
-        print(f"{'Camera':22} {'Battery':>8} {'Signal':>6} {'SD used':>8}  {'Last check-in':24} {'Firmware':10}")
+        print(f"{'Camera':22} {'Battery':>8} {'Signal':17} {'SD used':>8}  {'Last check-in':24} {'Firmware':10}")
         for r in rows:
             last = (f"{parse_ts(r['last_checkin']).astimezone():%Y-%m-%d %H:%M}" +
                     f" ({r['hours_since_checkin']:.0f}h)") if r["last_checkin"] else "unknown"
             pct = lambda v: f"{v}%" if v not in (None, "") else "?"
-            print(f"{r['camera'][:22]:22} {pct(r['battery']):>8} {str(r['signal'] if r['signal'] is not None else '?'):>6} "
+            sig = lambda r: (f"{r['signal_percent']:>3}% {r['signal_label']}" if r["signal_percent"] is not None
+                             else "?")
+            print(f"{r['camera'][:22]:22} {pct(r['battery']):>8} {sig(r):17} "
                   f"{pct(r['sd_used_percent']):>8}  {last:24} {str(r['firmware'] or '?'):10}"
                   + ("   ! " + "; ".join(r["warnings"]) if r["warnings"] else ""))
         print(f"\n{len(rows)} camera(s), {len(warns)} warning(s).")
     if warns and a.fail_on_warn:
         sys.exit(4)
+
+
+def signal_info(value, hardware):
+    """Signal as the web portal shows it: (% of the model's top value, label).
+    Gen 1 cameras (hardware R1) report 1-5; later models report 0-4."""
+    try:
+        v = int(float(value))
+    except (TypeError, ValueError):
+        return None, None
+    gen1 = hardware is None or "R1" in str(hardware).upper()
+    top = 5 if gen1 else 4
+    v = max(0, min(v, top))
+    if v >= 4:
+        label = "Very strong"
+    else:
+        label = {3: "Strong", 2: "Moderate"}.get(v, "Weak")
+    return round(v * 100 / top), label
 
 
 # ------------------------------------------------------------------ export ----

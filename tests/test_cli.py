@@ -279,3 +279,19 @@ def test_usage_total_pct_from_total(api, run):
     code, out = run("usage")
     line = next(l for l in out.splitlines() if l.startswith("All cameras"))
     assert f"{total * 100 / 1000:.1f}%" in line
+
+
+def test_signal_scale():
+    assert reveal.signal_info(4, "R2.3") == (100, "Very strong")
+    assert reveal.signal_info(3, "R2.2") == (75, "Strong")
+    assert reveal.signal_info(2, "R3") == (50, "Moderate")
+    assert reveal.signal_info(0, "R2.2") == (0, "Weak")
+    assert reveal.signal_info(5, "R1") == (100, "Very strong")
+    assert reveal.signal_info(4, "R1.1") == (80, "Very strong")
+    assert reveal.signal_info(None, "R2") == (None, None)
+
+
+def test_status_shows_signal_percent(api, run):
+    code, out = run("status")
+    nr = next(l for l in out.splitlines() if l.startswith("North Ridge"))
+    assert "75% Strong" in nr
