@@ -20,7 +20,7 @@ Required Notice: Copyright 2026 jrprice78 (https://github.com/jrprice78/reveal_c
 """
 from __future__ import annotations
 
-__version__ = "0.3.5"
+__version__ = "0.3.6"
 
 import argparse
 import concurrent.futures as cf
@@ -487,7 +487,8 @@ def apply_setting(item: dict, value: str) -> dict:
 
     choices = [o.get("key") for o in opts if not (has_range and o.get("key") == "ON")]
     if has_range:
-        choices.append("a value like " + (str(item.get("code", "")).rstrip("#") or "HH:MM"))
+        cur = str(item.get("code", "")).rstrip("#")
+        choices.append("a value like " + (cur if cur not in ("", "null", "OFF", "ON") else "HH:MM"))
     raise ValueError("choose one of: " + ", ".join(map(str, choices)))
 
 
@@ -514,13 +515,17 @@ def cmd_settings_export(a):
     c, items = get_settings(cl, str(cam.get("cameraId")))
     lines = [f"# Settings from {cam_name(c)} ({c.get('cameraId')}, hardware {c.get('hardwareVersion', '?')})",
              "# Edit or delete lines, then apply with:",
-             "#   python reveal.py settings set --file THIS_FILE --all",
+             "#   reveal settings set --file THIS_FILE --all",
              "# Lines starting with # are ignored. Allowed values are listed after each setting.", ""]
     for it in items:
         if it.get("option") == "Reserved settings":
             continue
         choices = " | ".join(str(o.get("key")) for o in it.get("options", []))
-        lines.append(f"{it['option']}={_display(it)}".ljust(40) + f"  # {choices}")
+        val = _display(it)
+        if val.lower() in ("", "null", "none"):  # not set on this camera: leave it out, but show how to set it
+            lines.append(f"# {it['option']}=".ljust(40) + f"  # not set on this camera; {choices}")
+            continue
+        lines.append(f"{it['option']}={val}".ljust(40) + f"  # {choices}")
     text = "\n".join(lines) + "\n"
     if a.out:
         Path(a.out).write_text(text, encoding="utf-8")
@@ -595,7 +600,12 @@ def cmd_settings_set(a):
         if "=" not in kv:
             sys.exit(f"Bad change '{kv}'. Use \"Option=Value\", e.g. \"Flash Power=Low\".")
         k, v = kv.split("=", 1)
+        if v.strip().lower() in ("", "null", "none"):
+            print(f"Skipping {k.strip()}: no value given (left as it is on each camera).")
+            continue
         pairs.append((k.strip(), v.strip()))
+    if not pairs:
+        sys.exit("Nothing to change: every line in the file was empty or 'null'.")
 
     if not a.camera and not a.all:
         sys.exit("Say which cameras: --camera ID (repeatable) or --all.")

@@ -322,3 +322,16 @@ def test_exif_rewrites_hd_original_with_bad_tag_type(tmp_path):
     assert ex["Exif"][piexif.ExifIFD.DateTimeOriginal]
     assert ex["0th"][piexif.ImageIFD.ImageDescription] == b"North Ridge"
     assert ex["GPS"][piexif.GPSIFD.GPSLatitudeRef] == b"N"
+
+
+def test_settings_export_null_roundtrip(api, run, tmp_path):
+    f = tmp_path / "profile.txt"
+    code, _ = run("--client", "ios", "settings", "export", "--camera", "North Ridge", "--out", str(f))
+    text = f.read_text()
+    assert code == 0 and "\nSend Time1=" not in text and "# Send Time1=" in text and "reveal settings set" in text
+    old = tmp_path / "old.txt"  # files exported by 0.3.5 and earlier contain "Send Time1=null"
+    old.write_text("Flash Power=Low\nSend Time1=null\n")
+    code, out = run("settings", "set", "--file", str(old), "--all", "--yes")
+    assert code == 0 and "Skipping Send Time1" in out and "Can't apply" not in out
+    assert all(next(i for i in c["settings"] if i["option"] == "Flash Power")["function"] == "Low"
+               for c in api.cameras.values())
