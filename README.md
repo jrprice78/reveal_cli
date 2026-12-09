@@ -607,6 +607,8 @@ reveal settings set --file profile.txt --all
 | `--camera ID or NAME` | Required: the camera to copy from. |
 | `--out PATH` | File to write. Default: print to the screen. |
 
+Settings that aren't set on the source camera (for example Send Time1 and Send Time2 when Send Type is Timely) are written as commented-out lines, so they're left alone on the other cameras. Lines with an empty or `null` value are skipped.
+
 > **Careful:** every line left in a settings file is applied, including Time Zone and Battery Type. Delete the lines you don't mean to change.
 
 ---

@@ -41,6 +41,7 @@ def settings_list(flash="High"):
         item("Work Timer", "06:00-17:00#", "06:00-17:00", [("OFF", "OFF#"), ("ON", "ON#"), ("Range", "00#")]),
         item("FTP", "1#", "ON", [("OFF", "0#"), ("ON", "1#")]),
         item("Settings Check", "0#", "Daily", [("Daily", "0#"), ("Instant", "1#"), ("Hybrid", "2#")]),
+        item("Send Time1", "null#", None, [("Range", "00#")]),
         item("Reserved settings", "null#", None, []),
     ]
 
