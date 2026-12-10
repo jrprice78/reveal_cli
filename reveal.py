@@ -20,7 +20,7 @@ Required Notice: Copyright 2026 jrprice78 (https://github.com/jrprice78/reveal_c
 """
 from __future__ import annotations
 
-__version__ = "0.4.1"
+__version__ = "0.4.2"
 
 import argparse
 import concurrent.futures as cf
