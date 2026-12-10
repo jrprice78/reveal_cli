@@ -335,3 +335,33 @@ def test_settings_export_null_roundtrip(api, run, tmp_path):
     assert code == 0 and "Skipping Send Time1" in out and "Can't apply" not in out
     assert all(next(i for i in c["settings"] if i["option"] == "Flash Power")["function"] == "Low"
                for c in api.cameras.values())
+
+
+# ------------------------------------------------------------------ service
+def test_service_pause_and_resume(api, run, monkeypatch):
+    cam = api.cameras[NR]
+    code, out = run("service", "pause", "--camera", "North Ridge", "--dry-run")
+    assert code == 0 and "Dry run" in out and not cam.get("pendingCancellation")
+    monkeypatch.setattr("builtins.input", lambda *_: "wrong name")
+    code, out = run("service", "pause", "--camera", "North Ridge")
+    assert code != 0 and not cam.get("pendingCancellation")
+    monkeypatch.setattr("builtins.input", lambda *_: "North Ridge")
+    code, out = run("service", "pause", "--camera", "North Ridge")
+    assert code == 0 and cam["pendingCancellation"] is True and "pause pending" in out
+    code, out = run("status")
+    assert "service pause pending" in out
+    code, out = run("service", "pause", "--camera", "North Ridge", "--yes")
+    assert "already pause pending" in out
+    code, out = run("service", "resume", "--camera", "North Ridge", "--yes")
+    assert code == 0 and cam["pendingCancellation"] is False and "no charge" in out
+
+
+def test_service_needs_camera(api, run):
+    code, out = run("service", "pause", "--yes")
+    assert code != 0 and not any(c.get("pendingCancellation") for c in api.cameras.values())
+
+
+def test_plan_show(api, run):
+    code, out = run("plan")
+    assert code == 0 and "Camera slots: intermediate 2" in out and "Intermediate" in out and "$8 / $7.5" in out
+    assert "someone@example.com" not in out and "sub_FAKE" not in out

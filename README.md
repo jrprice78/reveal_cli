@@ -177,7 +177,7 @@ Creek Crossing              12%  25% Weak              97%  2026-11-28 00:28 (40
 | `--json` | Machine-readable output. |
 | `--fail-on-warn` | Exit with code 4 if there are any warnings. |
 
-Battery and SD card values are as the camera reports them. Signal is shown the way the web portal shows it: Reveal 2.0 and newer cameras report 0-4 (0-1 Weak, 2 Moderate, 3 Strong, 4 Very strong), and first-generation (R1) cameras report 1-5 (4-5 Very strong). The % is the value as a share of the model's top value. `--json` also has the raw `signal` number.
+A camera whose service is paused or set to pause (see `service`) gets a warning too. Battery and SD card values are as the camera reports them. Signal is shown the way the web portal shows it: Reveal 2.0 and newer cameras report 0-4 (0-1 Weak, 2 Moderate, 3 Strong, 4 Very strong), and first-generation (R1) cameras report 1-5 (4-5 Very strong). The % is the value as a share of the model's top value. `--json` also has the raw `signal` number.
 
 ### `usage`
 
@@ -206,6 +206,39 @@ The allowance is the plan's per-camera photos multiplied by the number of camera
 | `--json` | Machine-readable output, with `plans` and `cameras` sections. |
 
 Only the plan fields are read from your account record, which also holds personal details.
+
+### `plan`
+
+Read-only: your subscription (status, camera slots, current billing cycle, photo allowance, overage protection), your account balance, and Reveal's current plan and add-on prices.
+
+```bash
+reveal plan
+reveal plan --json
+```
+
+Changing or cancelling a plan isn't supported yet; do that in the app.
+
+### `service`
+
+Pause and resume cameras' service, the same as **Camera Actions → Pause Camera Service** in the app.
+
+```bash
+reveal service show
+reveal service pause --camera "Behind Shed (1)" --dry-run
+reveal service pause --camera "Behind Shed (1)"
+reveal service resume --camera "Behind Shed (1)"
+```
+
+- **Pause** doesn't stop the camera right away. It's marked to stop at the end of the current billing cycle and keeps sending photos until then. `service show` and `status` show it as `pause pending`.
+- **Resume** before the cycle ends just cancels the pending pause, with no charge. After the cycle has ended and the camera is `paused`, resume restarts its service on the same plan, which may charge your card. If Reveal needs a payment confirmation, finish it in the app.
+
+| Option | What it does |
+|---|---|
+| `--camera ID or NAME` | Required, repeatable. There's no `--all`. |
+| `--dry-run` | Show what would happen; send nothing. |
+| `-y`, `--yes` | Skip typing the camera name to confirm. |
+
+Cancelling a camera's service (**Cancel Camera Service**) isn't supported yet.
 
 ### `rename`
 

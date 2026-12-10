@@ -20,7 +20,7 @@ Required Notice: Copyright 2026 jrprice78 (https://github.com/jrprice78/reveal_c
 """
 from __future__ import annotations
 
-__version__ = "0.3.6"
+__version__ = "0.4.0"
 
 import argparse
 import concurrent.futures as cf
@@ -2293,7 +2293,11 @@ def cmd_status(a):
             pass
         if used is not None and used >= a.sd_warn:
             row["warnings"].append(f"SD card {used}% full")
-        if ago_h is None or ago_h > a.stale_hours:
+        st_service = service_state(cam)
+        row["service"] = st_service
+        if st_service in ("paused", "pause pending"):
+            row["warnings"].append(f"service {st_service}")
+        if st_service != "paused" and (ago_h is None or ago_h > a.stale_hours):
             row["warnings"].append("no check-in for " + (f"{ago_h:.0f} h" if ago_h is not None else "unknown time"))
         rows.append(row)
         warns += [(name, w) for w in row["warnings"]]
@@ -2330,6 +2334,197 @@ def signal_info(value, hardware):
     else:
         label = {3: "Strong", 2: "Moderate"}.get(v, "Weak")
     return round(v * 100 / top), label
+
+
+# ------------------------------------------------------------ service ----
+# Camera Actions in the iOS app. Pause is POST cameras/v2/{id}/suspend (no body): the camera
+# stays active and gets pendingCancellation: true, so service stops at the end of the billing
+# cycle. Resume is POST cameras/v2/{id}/reactivate?billingCycle=..&planTier=.. (no body), which
+# clears a pending pause; after the cycle has ended it restarts service and may charge the card.
+
+def _subscription(cl) -> dict:
+    """Only the subscription part of the account record (it also holds personal details)."""
+    try:
+        res = cl.get("account")
+    except requests.HTTPError:
+        return {}
+    acct = res.get("response", res) if isinstance(res, dict) else {}
+    sub = acct.get("subscription")
+    return sub if isinstance(sub, dict) else {}
+
+
+def _cycle_info(sub: dict, billing: str) -> dict:
+    info = sub.get("yearlySubInfo" if str(billing).startswith("year") else "monthlySubInfo")
+    return info if isinstance(info, dict) else {}
+
+
+def _epoch_local(v):
+    return datetime.fromtimestamp(float(v)).astimezone() if isinstance(v, (int, float)) else None
+
+
+def service_state(cam: dict) -> str:
+    if str(cam.get("registrationStatus", "")).lower() == "suspended":
+        return "paused"
+    if cam.get("pendingCancellation"):
+        return "pause pending"
+    return str(cam.get("registrationStatus") or "?")
+
+
+def _api_error(e: requests.HTTPError) -> str:
+    try:
+        d = e.response.json()
+        return d.get("message") or d.get("messageCode") or str(e.response.status_code)
+    except ValueError:
+        return f"HTTP {e.response.status_code}"
+
+
+def cmd_service(a):
+    """Pause, resume or show cameras' service, like Camera Actions in the app."""
+    cl = Client()
+    Client.client = "ios"
+    if a.service_cmd != "show" and not a.camera:
+        sys.exit("Say which camera(s): --camera ID or NAME (repeatable). There's no --all for this.")
+    cams = resolve_cameras(cl, a.camera)
+    sub = _subscription(cl)
+    rows = []
+    for c in cams:
+        cid = str(c.get("cameraId"))
+        r = cl.get(f"cameras/{cid}")
+        cam = r.get("response", r)
+        end = _epoch_local(_cycle_info(sub, cam.get("billingCycle") or "month").get("cycleEndTime"))
+        rows.append((cid, cam_name(cam) or cam_name(c), cam, end))
+    if a.service_cmd == "show":
+        if a.json:
+            print(json.dumps([{"camera": n, "camera_id": cid, "state": service_state(cam),
+                               "plan": cam.get("planTier"), "billing": cam.get("billingCycle"),
+                               "cycle_ends": end.isoformat() if end else None} for cid, n, cam, end in rows], indent=2))
+            return
+        print(f"{'Camera':22} {'Service':14} {'Plan':13} {'Billing':8} Cycle ends")
+        for cid, n, cam, end in rows:
+            print(f"{n[:22]:22} {service_state(cam):14} {str(cam.get('planTier') or '?'):13} "
+                  f"{str(cam.get('billingCycle') or '?'):8} {f'{end:%Y-%m-%d %H:%M}' if end else '?'}")
+        return
+
+    pause = a.service_cmd == "pause"
+    todo, skip = [], []
+    for cid, n, cam, end in rows:
+        st = service_state(cam)
+        if pause and st in ("paused", "pause pending"):
+            skip.append(f"{n}: already {st}")
+        elif not pause and st not in ("paused", "pause pending"):
+            skip.append(f"{n}: not paused ({st})")
+        else:
+            todo.append((cid, n, cam, end, st))
+    for x in skip:
+        print("Skipping " + x)
+    if not todo:
+        print("Nothing to do.")
+        return
+    print("Planned:")
+    for cid, n, cam, end, st in todo:
+        when = f"{end:%Y-%m-%d %H:%M}" if end else "the end of the billing cycle"
+        if pause:
+            print(f"  {n} ({cid}): pause service. It keeps sending photos until {when}, then stops "
+                  f"until you resume it. You can undo this with 'reveal service resume' before then.")
+        elif st == "pause pending":
+            print(f"  {n} ({cid}): cancel the pending pause. Service carries on; no charge.")
+        else:
+            print(f"  {n} ({cid}): restart service on the {cam.get('planTier')} plan "
+                  f"({cam.get('billingCycle')}ly). This may charge your card on file.")
+    if a.dry_run:
+        print("\nDry run - nothing sent.")
+        return
+    if not a.yes:
+        names = ", ".join(n for _, n, _, _, _ in todo)
+        typed = input(f"\nType the camera name{'s' if len(todo) > 1 else ''} to confirm ({names}): ").strip()
+        if typed.lower() != names.lower():
+            sys.exit("Didn't match; nothing sent.")
+    for cid, n, cam, end, st in todo:
+        try:
+            if pause:
+                res = cl.request("POST", f"cameras/v2/{cid}/suspend")
+            else:
+                res = cl.request("POST", f"cameras/v2/{cid}/reactivate",
+                                 params={"billingCycle": cam.get("billingCycle") or "month",
+                                         "planTier": cam.get("planTier")})
+        except requests.HTTPError as e:
+            msg = _api_error(e)
+            hint = " Finish it in the Reveal app." if "client action" in msg.lower() or "payment" in msg.lower() else ""
+            print(f"  {n}: refused - {msg}.{hint}")
+            continue
+        new = ((res.get("response") or {}).get("camera") or {}) if isinstance(res, dict) else {}
+        now = service_state(new) if new else None
+        ok = (now in ("pause pending", "paused")) if pause else (now not in (None, "paused", "pause pending"))
+        print(f"  {n}: {'done - ' + now if ok else 'server did not confirm - check with reveal service show'}")
+
+
+def cmd_plan(a):
+    """Your subscription, account balance, and Reveal's current plan and add-on prices."""
+    cl = Client()
+    Client.client = "ios"
+    sub = _subscription(cl)
+    try:
+        bal = cl.get("account/balance").get("response", {}).get("balance")
+    except requests.HTTPError:
+        bal = None
+    try:
+        plans = cl.get("plans").get("response", {}).get("plansV2") or []
+    except requests.HTTPError:
+        plans = []
+    try:
+        addons = cl.get("pricing/addons").get("response", {}).get("addons") or []
+    except requests.HTTPError:
+        addons = []
+    cycles = []
+    for key in ("monthlySubInfo", "yearlySubInfo"):
+        info = sub.get(key)
+        if isinstance(info, dict) and info:
+            cycles.append({"billing": info.get("billingCycle") or key[:-7], "status": info.get("planStatus"),
+                           "camera_slots": info.get("cameraQuota"),
+                           "cycle_start": (_epoch_local(info.get("cycleStartTime")) or None),
+                           "cycle_end": (_epoch_local(info.get("cycleEndTime")) or None),
+                           "cancelling": bool(info.get("pendingCancellation"))})
+    if a.json:
+        out = {"subscriptions": [{**c, "cycle_start": c["cycle_start"].isoformat() if c["cycle_start"] else None,
+                                  "cycle_end": c["cycle_end"].isoformat() if c["cycle_end"] else None} for c in cycles],
+               "photo_quota": sub.get("photoQuota"), "overage_protection": sub.get("overageProtection"),
+               "balance": bal, "plans": plans, "addons": addons}
+        print(json.dumps(out, indent=2))
+        return
+    if not cycles:
+        print("No subscription found on this account.")
+    for c in cycles:
+        slots = ", ".join(f"{t} {n}" for t, n in (c["camera_slots"] or {}).items() if n) or "?"
+        label = "Yearly" if str(c["billing"]).startswith("year") else "Monthly"
+        print(f"{label} subscription: {c['status'] or '?'}"
+              + ("  (cancels at the end of this cycle)" if c["cancelling"] else ""))
+        print(f"  Camera slots: {slots}")
+        if c["cycle_start"] and c["cycle_end"]:
+            print(f"  Current cycle: {c['cycle_start']:%Y-%m-%d %H:%M} to {c['cycle_end']:%Y-%m-%d %H:%M}")
+    q = {k: v for k, v in (sub.get("photoQuota") or {}).items() if v}
+    if q:
+        print("  Photo allowance: " + ", ".join(f"{k} {v:,}" for k, v in q.items()))
+    print(f"  Overage protection: {'on' if sub.get('overageProtection') else 'off'}")
+    if bal is not None:
+        print(f"Account balance: ${bal / 100:,.2f}" if isinstance(bal, (int, float)) else f"Account balance: {bal}")
+    if plans:
+        print("\nPlans (price per camera; first camera / each additional):")
+        for pl in sorted(plans, key=lambda x: str(x.get("sortKey"))):
+            m, y = pl.get("monthlyPlan") or {}, pl.get("yearlyPlan") or {}
+            name = m.get("planName") or y.get("planName") or "?"
+            quota = (m.get("metadata") or y.get("metadata") or {}).get("photoMonthlyQuota")
+            q_txt = "unlimited" if str(quota) == "-1" else f"{quota} photos/month" if quota else ""
+            price = lambda p: f"${p.get('firstUnitPrice')} / ${p.get('nextUnitPrice')}" if p else "-"
+            print(f"  {name:13} {q_txt:18} monthly {price(m):14} yearly {price(y)}")
+    if addons:
+        print("\nAdd-ons:")
+        for ad in addons:
+            if ad.get("billingCycle"):
+                bc = ad["billingCycle"]
+                txt = " / ".join(f"{(bc.get(k) or {}).get('displayPrice')} {k}ly" for k in ("month", "year") if bc.get(k))
+            else:
+                txt = ad.get("displayPrice", "?") + (f" for {ad['quota']}" if ad.get("quota") else "")
+            print(f"  {ad.get('pricingId', '?'):18} {txt}")
 
 
 # ------------------------------------------------------------------ export ----
@@ -2839,6 +3034,23 @@ def main(argv=None):
     q = csub.add_parser("init", help="write a commented template config file")
     q.add_argument("--force", action="store_true", help="overwrite an existing file")
     q.set_defaults(fn=cmd_config_init)
+
+    p = sub.add_parser("service", help="pause or resume cameras' service (Camera Actions in the app)")
+    vs = p.add_subparsers(dest="service_cmd", required=True)
+    q = vs.add_parser("show", help="each camera's service state and billing cycle")
+    q.add_argument("--camera", action="append", metavar="ID or NAME", help="camera (repeatable); default all")
+    q.add_argument("--json", action="store_true")
+    q.set_defaults(fn=cmd_service)
+    for name, hlp in (("pause", "pause service at the end of the billing cycle"),
+                      ("resume", "undo a pending pause, or restart a paused camera (may charge your card)")):
+        q = vs.add_parser(name, help=hlp)
+        q.add_argument("--camera", action="append", metavar="ID or NAME", help="camera (repeatable); required")
+        q.add_argument("--dry-run", action="store_true", help="show what would happen; send nothing")
+        q.add_argument("-y", "--yes", action="store_true", help="skip typing the camera name to confirm")
+        q.set_defaults(fn=cmd_service)
+    p = sub.add_parser("plan", help="your subscription, balance, and current plan and add-on prices (read-only)")
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(fn=cmd_plan)
 
     p = sub.add_parser("location", help="show or set cameras' map pins (GPS location)")
     lsub = p.add_subparsers(dest="loc_cmd", required=True)
