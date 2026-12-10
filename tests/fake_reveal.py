@@ -50,14 +50,14 @@ class FakeReveal:
     def __init__(self, photos_per_camera=30, hours_apart=5):
         self.cameras = {
             "860000000000001": {"name": "North Ridge", "hardwareVersion": "R2.3", "firmwareVersion": "6MR4RCwD404",
-                                "planTier": "intermediate", "billingCycle": "month",
+                                "planTier": "intermediate", "billingCycle": "month", "registrationStatus": "active",
                                 "usage": {"photos": 20, "storedPhotos": 0},
                                 "gps": {"latitude": "45.12345", "longitude": "-90.12345"},
                                 "status": {"batteryLevel": 85, "signal": 3, "memory": 29000, "memoryLimit": 30000,
                                            "lastTransmissionTimestamp": int((NOW - timedelta(hours=3)).timestamp() * 1000)},
                                 "settings": settings_list("High")},
             "860000000000002": {"name": "Creek Crossing", "hardwareVersion": "R2.2", "firmwareVersion": "5MR4RCwD502",
-                                "planTier": "intermediate", "billingCycle": "month",
+                                "planTier": "intermediate", "billingCycle": "month", "registrationStatus": "active",
                                 "usage": {"photos": 7, "storedPhotos": 0},
                                 "status": {"batteryLevel": 12, "signal": 1, "memory": 1000, "memoryLimit": 30000,
                                            "lastTransmissionTimestamp": int((NOW - timedelta(hours=40)).timestamp() * 1000)},
@@ -105,6 +105,18 @@ class FakeReveal:
         path = path.lstrip("/")
         if path == "cameras":
             return {"response": {"cameras": [dict(c, cameraId=k) for k, c in self.cameras.items()]}}
+        if path.startswith("cameras/v2/") and path.endswith(("/suspend", "/reactivate")):
+            cid = path.split("/")[2]
+            cam = self.cameras[cid]
+            if path.endswith("/suspend"):
+                if cam.get("pendingCancellation"):
+                    raise http_error(400)
+                cam["pendingCancellation"] = True
+            else:
+                assert params.get("planTier") == cam["planTier"] and params.get("billingCycle") == cam["billingCycle"]
+                cam["pendingCancellation"] = False
+                cam["registrationStatus"] = "active"
+            return {"messageCode": "Success", "response": {"camera": dict(cam, cameraId=cid)}}
         if path.startswith("cameras/"):
             cid = path.split("/")[1]
             cam = self.cameras[cid]
@@ -126,7 +138,23 @@ class FakeReveal:
             return {"response": {"email": "someone@example.com", "address": {"line1": "1 Example Rd"},
                                  "subscription": {"photoUsage": {"intermediate": 1234},
                                                   "photoQuota": {"intermediate": 1000, "intermediateOverage": 0},
-                                                  "monthlySubInfo": {"cycleEndTime": end, "planStatus": "active"}}}}
+                                                  "monthlySubInfo": {"cycleEndTime": end, "planStatus": "active",
+                                                                     "cycleStartTime": end - 30 * 86400,
+                                                                     "cameraQuota": {"intermediate": 2},
+                                                                     "pendingCancellation": False,
+                                                                     "stripeSubscriptionId": "sub_FAKE"}}}}
+        if path == "account/balance":
+            return {"response": {"balance": 0}}
+        if path == "plans":
+            mk = lambda n, iv, a, b, q: {"planName": n, "interval": iv, "firstUnitPrice": a, "nextUnitPrice": b,
+                                         "metadata": {"photoMonthlyQuota": q}}
+            return {"response": {"plansV2": [
+                {"sortKey": "1", "monthlyPlan": mk("Pro", "month", 13, 12, "-1"), "yearlyPlan": mk("Pro", "year", 120, 96, "-1")},
+                {"sortKey": "2", "monthlyPlan": mk("Intermediate", "month", 8, 7.5, "500"),
+                 "yearlyPlan": mk("Intermediate", "year", 85, 75, "500")}]}}
+        if path == "pricing/addons":
+            return {"response": {"addons": [{"pricingId": "xtra", "displayPrice": "$9.00"},
+                                            {"pricingId": "proLive", "billingCycle": {"month": {"displayPrice": "$6.00"}}}]}}
         if path == "photo-tags":
             return {"response": {"photoTags": self.tags}}
         if path == "photoGroups":
