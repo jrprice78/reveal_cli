@@ -365,3 +365,7 @@ def test_plan_show(api, run):
     code, out = run("plan")
     assert code == 0 and "Camera slots: intermediate 2" in out and "Intermediate" in out and "$8 / $7.5" in out
     assert "someone@example.com" not in out and "sub_FAKE" not in out
+    assert "sub_XTRA" not in out and "cus_FAKE" not in out
+    xtra = next(l for l in out.splitlines() if l.strip().startswith("Xtra"))
+    assert "active" in xtra and "3+ cameras" in xtra
+    assert "Overage protection   off" in out and "HD photos used       3" in out

@@ -20,7 +20,7 @@ Required Notice: Copyright 2026 jrprice78 (https://github.com/jrprice78/reveal_c
 """
 from __future__ import annotations
 
-__version__ = "0.4.0"
+__version__ = "0.4.1"
 
 import argparse
 import concurrent.futures as cf
@@ -2342,15 +2342,45 @@ def signal_info(value, hardware):
 # cycle. Resume is POST cameras/v2/{id}/reactivate?billingCycle=..&planTier=.. (no body), which
 # clears a pending pause; after the cycle has ended it restarts service and may charge the card.
 
-def _subscription(cl) -> dict:
-    """Only the subscription part of the account record (it also holds personal details)."""
+def _account_record(cl) -> dict:
     try:
         res = cl.get("account")
     except requests.HTTPError:
         return {}
-    acct = res.get("response", res) if isinstance(res, dict) else {}
-    sub = acct.get("subscription")
+    return res.get("response", res) if isinstance(res, dict) else {}
+
+
+def _subscription(cl, rec: dict = None) -> dict:
+    """Only the subscription part of the account record (it also holds personal details)."""
+    rec = _account_record(cl) if rec is None else rec
+    sub = rec.get("subscription")
     return sub if isinstance(sub, dict) else {}
+
+
+def account_addons(rec: dict, cams: list, accessories: list) -> list:
+    """Add-ons on the account. Reads only these fields; the record also holds personal details."""
+    acct = rec.get("account") if isinstance(rec.get("account"), dict) else {}
+    sub = rec.get("subscription") if isinstance(rec.get("subscription"), dict) else {}
+    out = []
+    x = ((acct.get("proXtraInfo") or {}).get("reveal") if isinstance(acct.get("proXtraInfo"), dict) else None) \
+        or acct.get("proXtra")
+    if isinstance(x, dict) and x.get("planStatus"):
+        out.append({"addon": "Xtra", "status": x.get("planStatus"), "detail": x.get("xtraTier") or ""})
+    tiers = sub.get("overageProtection") or []
+    out.append({"addon": "Overage protection", "status": "on" if tiers else "off",
+                "detail": ", ".join(map(str, tiers)) if isinstance(tiers, list) else ""})
+    live = [cam_name(c) for c in cams
+            if c.get("proLive") or ((c.get("livestreamSessions") or {}).get("quota") or 0) > 0]
+    if live:
+        out.append({"addon": "Live View", "status": "on", "detail": ", ".join(live)})
+    if accessories:
+        out.append({"addon": "Accessories", "status": f"{len(accessories)} connected",
+                    "detail": ", ".join(str(a.get("model") or a.get("type") or a.get("name") or "?")
+                                        for a in accessories)})
+    for key, label in (("hdPhotoUsage", "HD photos used"), ("videoUsage", "Videos used")):
+        if isinstance(sub.get(key), (int, float)):
+            out.append({"addon": label, "status": f"{sub[key]:,}", "detail": "Reveal's counter"})
+    return out
 
 
 def _cycle_info(sub: dict, billing: str) -> dict:
@@ -2462,7 +2492,16 @@ def cmd_plan(a):
     """Your subscription, account balance, and Reveal's current plan and add-on prices."""
     cl = Client()
     Client.client = "ios"
-    sub = _subscription(cl)
+    rec = _account_record(cl)
+    sub = _subscription(cl, rec)
+    try:
+        acc = cl.get("accessories")
+        acc = acc.get("response", acc)
+        acc = acc.get("accessories", acc) if isinstance(acc, dict) else acc
+        acc = acc if isinstance(acc, list) else []
+    except requests.HTTPError:
+        acc = []
+    addons_on = account_addons(rec, cl.cameras(), acc)
     try:
         bal = cl.get("account/balance").get("response", {}).get("balance")
     except requests.HTTPError:
@@ -2488,7 +2527,7 @@ def cmd_plan(a):
         out = {"subscriptions": [{**c, "cycle_start": c["cycle_start"].isoformat() if c["cycle_start"] else None,
                                   "cycle_end": c["cycle_end"].isoformat() if c["cycle_end"] else None} for c in cycles],
                "photo_quota": sub.get("photoQuota"), "overage_protection": sub.get("overageProtection"),
-               "balance": bal, "plans": plans, "addons": addons}
+               "balance": bal, "addons_on_account": addons_on, "plans": plans, "addon_prices": addons}
         print(json.dumps(out, indent=2))
         return
     if not cycles:
@@ -2504,8 +2543,12 @@ def cmd_plan(a):
     q = {k: v for k, v in (sub.get("photoQuota") or {}).items() if v}
     if q:
         print("  Photo allowance: " + ", ".join(f"{k} {v:,}" for k, v in q.items()))
-    print(f"  Overage protection: {'on' if sub.get('overageProtection') else 'off'}")
+    if addons_on:
+        print("\nAdd-ons on your account:")
+        for ad in addons_on:
+            print(f"  {ad['addon']:20} {ad['status']:12} {ad['detail']}".rstrip())
     if bal is not None:
+        print()
         print(f"Account balance: ${bal / 100:,.2f}" if isinstance(bal, (int, float)) else f"Account balance: {bal}")
     if plans:
         print("\nPlans (price per camera; first camera / each additional):")
@@ -2517,7 +2560,7 @@ def cmd_plan(a):
             price = lambda p: f"${p.get('firstUnitPrice')} / ${p.get('nextUnitPrice')}" if p else "-"
             print(f"  {name:13} {q_txt:18} monthly {price(m):14} yearly {price(y)}")
     if addons:
-        print("\nAdd-ons:")
+        print("\nAdd-on prices:")
         for ad in addons:
             if ad.get("billingCycle"):
                 bc = ad["billingCycle"]
