@@ -136,13 +136,18 @@ class FakeReveal:
         if path == "account":
             end = int((NOW + timedelta(days=16)).timestamp())
             return {"response": {"email": "someone@example.com", "address": {"line1": "1 Example Rd"},
-                                 "subscription": {"photoUsage": {"intermediate": 1234},
+                                 "account": {"email": "someone@example.com", "payment": {"stripeCustomerId": "cus_FAKE"},
+                                             "proXtra": {"planStatus": "active", "subscriptionId": "sub_XTRA",
+                                                         "xtraTier": "3+ cameras"}},
+                                 "subscription": {"photoUsage": {"intermediate": 1234}, "hdPhotoUsage": 3, "overageProtection": [],
                                                   "photoQuota": {"intermediate": 1000, "intermediateOverage": 0},
                                                   "monthlySubInfo": {"cycleEndTime": end, "planStatus": "active",
                                                                      "cycleStartTime": end - 30 * 86400,
                                                                      "cameraQuota": {"intermediate": 2},
                                                                      "pendingCancellation": False,
                                                                      "stripeSubscriptionId": "sub_FAKE"}}}}
+        if path == "accessories":
+            return {"response": {"accessories": []}}
         if path == "account/balance":
             return {"response": {"balance": 0}}
         if path == "plans":

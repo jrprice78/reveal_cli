@@ -209,7 +209,7 @@ Only the plan fields are read from your account record, which also holds persona
 
 ### `plan`
 
-Read-only: your subscription (status, camera slots, current billing cycle, photo allowance, overage protection), your account balance, and Reveal's current plan and add-on prices.
+Read-only: your subscription (status, camera slots, current billing cycle, photo allowance), the add-ons on your account (Xtra and its tier, overage protection, Live View cameras, accessories, and Reveal's HD photo and video counters), your account balance, and Reveal's current plan and add-on prices. Payment details and other personal fields in the account record are never printed.
 
 ```bash
 reveal plan
