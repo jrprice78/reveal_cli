@@ -369,3 +369,17 @@ def test_plan_show(api, run):
     xtra = next(l for l in out.splitlines() if l.strip().startswith("Xtra"))
     assert "active" in xtra and "3+ cameras" in xtra
     assert "Overage protection   off" in out and "HD photos used       3" in out
+
+
+def test_service_pause_resume_all(api, run, monkeypatch):
+    monkeypatch.setattr("builtins.input", lambda *_: "pause 1 camera")
+    code, out = run("service", "pause", "--all")
+    assert code != 0 and not any(c.get("pendingCancellation") for c in api.cameras.values())
+    monkeypatch.setattr("builtins.input", lambda *_: "pause 2 cameras")
+    code, out = run("service", "pause", "--all")
+    assert code == 0 and all(c["pendingCancellation"] for c in api.cameras.values())
+    monkeypatch.setattr("builtins.input", lambda *_: "resume 2 cameras")
+    code, out = run("service", "resume", "--all")
+    assert code == 0 and not any(c["pendingCancellation"] for c in api.cameras.values())
+    code, out = run("service", "pause", "--all", "--camera", "North Ridge", "--yes")
+    assert code != 0

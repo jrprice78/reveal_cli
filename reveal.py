@@ -20,7 +20,7 @@ Required Notice: Copyright 2026 jrprice78 (https://github.com/jrprice78/reveal_c
 """
 from __future__ import annotations
 
-__version__ = "0.4.1"
+__version__ = "0.4.2"
 
 import argparse
 import concurrent.futures as cf
@@ -2412,9 +2412,12 @@ def cmd_service(a):
     """Pause, resume or show cameras' service, like Camera Actions in the app."""
     cl = Client()
     Client.client = "ios"
-    if a.service_cmd != "show" and not a.camera:
-        sys.exit("Say which camera(s): --camera ID or NAME (repeatable). There's no --all for this.")
-    cams = resolve_cameras(cl, a.camera)
+    use_all = getattr(a, "all", False)
+    if a.service_cmd != "show" and not a.camera and not use_all:
+        sys.exit("Say which camera(s): --camera ID or NAME (repeatable), or --all.")
+    if use_all and a.camera:
+        sys.exit("Use --camera or --all, not both.")
+    cams = resolve_cameras(cl, None if use_all else a.camera)
     sub = _subscription(cl)
     rows = []
     for c in cams:
@@ -2465,9 +2468,15 @@ def cmd_service(a):
         print("\nDry run - nothing sent.")
         return
     if not a.yes:
-        names = ", ".join(n for _, n, _, _, _ in todo)
-        typed = input(f"\nType the camera name{'s' if len(todo) > 1 else ''} to confirm ({names}): ").strip()
-        if typed.lower() != names.lower():
+        if use_all:
+            phrase = f"{a.service_cmd} {len(todo)} camera{'s' if len(todo) != 1 else ''}"
+            typed = input(f"\nType '{phrase}' to confirm: ").strip()
+            ok = " ".join(typed.lower().split()) == phrase
+        else:
+            names = ", ".join(n for _, n, _, _, _ in todo)
+            typed = input(f"\nType the camera name{'s' if len(todo) > 1 else ''} to confirm ({names}): ").strip()
+            ok = typed.lower() == names.lower()
+        if not ok:
             sys.exit("Didn't match; nothing sent.")
     for cid, n, cam, end, st in todo:
         try:
@@ -3087,7 +3096,8 @@ def main(argv=None):
     for name, hlp in (("pause", "pause service at the end of the billing cycle"),
                       ("resume", "undo a pending pause, or restart a paused camera (may charge your card)")):
         q = vs.add_parser(name, help=hlp)
-        q.add_argument("--camera", action="append", metavar="ID or NAME", help="camera (repeatable); required")
+        q.add_argument("--camera", action="append", metavar="ID or NAME", help="camera (repeatable)")
+        q.add_argument("--all", action="store_true", help="every camera on the account")
         q.add_argument("--dry-run", action="store_true", help="show what would happen; send nothing")
         q.add_argument("-y", "--yes", action="store_true", help="skip typing the camera name to confirm")
         q.set_defaults(fn=cmd_service)
