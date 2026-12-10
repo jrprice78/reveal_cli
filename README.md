@@ -227,6 +227,9 @@ reveal service show
 reveal service pause --camera "Behind Shed (1)" --dry-run
 reveal service pause --camera "Behind Shed (1)"
 reveal service resume --camera "Behind Shed (1)"
+reveal service pause --all --dry-run
+reveal service pause --all
+reveal service resume --all
 ```
 
 - **Pause** doesn't stop the camera right away. It's marked to stop at the end of the current billing cycle and keeps sending photos until then. `service show` and `status` show it as `pause pending`.
@@ -234,9 +237,10 @@ reveal service resume --camera "Behind Shed (1)"
 
 | Option | What it does |
 |---|---|
-| `--camera ID or NAME` | Required, repeatable. There's no `--all`. |
+| `--camera ID or NAME` | Camera to pause or resume (repeatable). |
+| `--all` | Every camera on the account. Cameras already in the requested state are skipped. |
 | `--dry-run` | Show what would happen; send nothing. |
-| `-y`, `--yes` | Skip typing the camera name to confirm. |
+| `-y`, `--yes` | Skip the confirmation (typing the camera names, or a phrase like `pause 10 cameras` with `--all`). |
 
 Cancelling a camera's service (**Cancel Camera Service**) isn't supported yet.
 
